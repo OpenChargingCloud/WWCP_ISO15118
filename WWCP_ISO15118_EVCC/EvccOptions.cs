@@ -46,7 +46,8 @@ namespace cloud.charging.open.protocols.ISO15118.EVCC
         TimeSpan? MaxChargingTime, double? PowerKW,
         TimeSpan? DepartureIn, double? MinimumSoC, double? TaperFromSoC,
         XmlDsigSuite XmlDsig,
-        bool NoMeteringConfirmation = false)
+        bool NoMeteringConfirmation = false,
+        Metering.MeteringDeviationLimit? StopOnMeterDeviation = null)
     {
 
         /// <summary>
@@ -81,6 +82,7 @@ namespace cloud.charging.open.protocols.ISO15118.EVCC
             double? minimumSoC = null, taperFromSoC = null;
             var xmldsig = XmlDsigSuite.Iso20;
             bool noMeteringConfirmation = false;
+            Metering.MeteringDeviationLimit? stopOnMeterDeviation = null;
 
             for (int i = 0; i < args.Length; i++)
             {
@@ -195,6 +197,13 @@ namespace cloud.charging.open.protocols.ISO15118.EVCC
                     case "--no-metering-confirmation":
                         noMeteringConfirmation = true;
                         break;
+                    // End the charging when the station's reading strays further from the car's own count
+                    // than this: 5 is 5 % with a 10 Wh floor, 5:200 is 5 % but never under 200 Wh. -20 says
+                    // why in the SessionStopReq; -2 has no field for it and keeps the reason in the car.
+                    case "--stop-on-meter-deviation":
+                        try { stopOnMeterDeviation = Metering.MeteringDeviationLimit.Parse(args[++i]); }
+                        catch (FormatException) { throw new ArgumentException($"--stop-on-meter-deviation expects a percentage, optionally with a floor in Wh: 5 or 5:200, got '{args[i]}'."); }
+                        break;
                     // The battery. Any one of these turns the charge loop from three iterations into a
                     // session that ends when the car is done; see EvBattery for why that is opt-in.
                     case "--battery":
@@ -258,7 +267,7 @@ namespace cloud.charging.open.protocols.ISO15118.EVCC
                                    renegotiate, tariffCertPath, tariffCertPass,
                                    batteryKWh, startSoC, targetSoC, targetEnergyKWh, maxChargingTime, powerKW,
                                    departureIn, minimumSoC, taperFromSoC, xmldsig,
-                                   noMeteringConfirmation);
+                                   noMeteringConfirmation, stopOnMeterDeviation);
         }
 
         private static double ParsePositive(string value, string flag, string unit)
@@ -411,6 +420,11 @@ namespace cloud.charging.open.protocols.ISO15118.EVCC
             "                                      reading when it asks for a MeteringConfirmation.\n" +
             "          --no-metering-confirmation  -20 fault switch: stay silent when the station asks\n" +
             "                                      for a MeteringConfirmation\n" +
+            "          --stop-on-meter-deviation <percent>[:<Wh>]\n" +
+            "                                      end the charging when the station's reading strays\n" +
+            "                                      further from this car's own count: 5 = 5 %, never under\n" +
+            "                                      10 Wh; 5:200 = never under 200 Wh. -20 sends the reason\n" +
+            "                                      as EVTerminationCode; -2 has no field and keeps it here.\n" +
             "          --oem-cert <pfx> [--oem-cert-pass <pw>]\n" +
             "                                      the *OEM provisioning* certificate — what the car was\n" +
             "                                      born with, and all it can prove before it holds a\n" +

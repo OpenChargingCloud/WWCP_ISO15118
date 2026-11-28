@@ -39,6 +39,9 @@ namespace cloud.charging.open.protocols.ISO15118.Simulation
         LoopLimit,
         /// <summary>The station told the vehicle to end the charging - EVSENotification Terminate.</summary>
         StationTerminated,
+        /// <summary>The vehicle ended the charging because the station's meter strayed too far from its
+        /// own count (<see cref="Metering.MeteringDeviation"/>).</summary>
+        MeteringDeviation,
     }
 
     /// <summary>
@@ -322,6 +325,7 @@ namespace cloud.charging.open.protocols.ISO15118.Simulation
                    ChargeStop.Departure    => "departure time reached.",
                    ChargeStop.LoopLimit    => string.Create(CultureInfo.InvariantCulture, $"stopped at the {MaxIterations}-iteration ceiling — the goal was not reachable."),
                    ChargeStop.StationTerminated => "the station told it to end the charging.",
+                   ChargeStop.MeteringDeviation => "it ended the charging: the station's meter strayed too far from its own count.",
                    _                       => "still running.",
                }
              + (MinimumSoC is { } m

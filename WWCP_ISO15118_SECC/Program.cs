@@ -222,7 +222,7 @@ namespace cloud.charging.open.protocols.ISO15118.SECC
         /// </remarks>
         private static Metering.SigningMeter? MeterOf(SeccOptions args)
             => args.MeterId is { } id
-                   ? new Metering.SigningMeter(id, MeterKey.Value, TimeProvider.System)
+                   ? new Metering.SigningMeter(id, MeterKey.Value, TimeProvider.System) { Scale = args.MeterScale }
                    : null;
 
         /// <summary>The controller's clock: the system's, or one that is off by <c>--clock-skew</c>.</summary>
@@ -373,6 +373,12 @@ namespace cloud.charging.open.protocols.ISO15118.SECC
                                       $"contract chain {(check.ContractChain.Ok ? "OK" : check.ContractChainHolds ? "not checked" : "REJECTED")}; " +
                                       $"answered {check.ResponseCode}.");
             }
+
+            // The car's reason for ending the session, when it gave one. Ours gives one when it stopped over
+            // this station's meter; nothing obliges a station to keep it, and this one prints it.
+            if (secc.EvTerminationCode is not null || secc.EvTerminationExplanation is not null)
+                Console.WriteLine($"The vehicle ended the session: EVTerminationCode {secc.EvTerminationCode ?? "(none)"}" +
+                                  $"{(secc.EvTerminationExplanation is { } why ? $", \"{why}\"" : "")}.");
         }
 
         private static string Ok(bool ok) => ok ? "OK" : "FAIL";

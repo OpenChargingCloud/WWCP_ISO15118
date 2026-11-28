@@ -306,6 +306,7 @@ namespace cloud.charging.open.protocols.ISO15118.EVCC
                     Renegotiate = args.Renegotiate,
                     Battery = battery ?? BuildBattery(args),
                     AlreadyChargedWh = resume?.DeliveredWh ?? 0,   // [V2G2-743], batteryless case only
+                    StopOnMeteringDeviation = args.StopOnMeterDeviation,
                 };
                 if (args.ContractCertPath is not null)
                     evcc.Pnc = LoadContractCredentials(args.ContractCertPath, args.ContractCertPass, args.XmlDsig);
@@ -323,6 +324,9 @@ namespace cloud.charging.open.protocols.ISO15118.EVCC
                                   $"renegotiations: {evcc.Renegotiations}, session setup: {evcc.SessionSetupCode}.");
                 if (evcc.Battery is { } b2 && evcc.BatteryStop is { } s2)
                     Console.WriteLine("  " + b2.Describe(s2));
+                if (evcc.MeteringDeviation is { } d2)
+                    Console.WriteLine($"  Ended the charging over the meter: {d2.Explanation}. ISO 15118-2 has no field " +
+                                      "for the reason, so it stays in this vehicle.");
                 if (evcc.Tariff is { } t2)
                     Console.WriteLine($"-2 Tariff: {t2.TuplesOffered} tuple(s), signature " +
                                       $"{(t2.SignaturePresent ? $"present, digests {(t2.DigestOk ? "OK" : "FAIL")}, " +
@@ -356,6 +360,7 @@ namespace cloud.charging.open.protocols.ISO15118.EVCC
                 if (args.TariffCertPath is not null)
                     evcc.TariffVerifyKey = LoadTariffVerifyKey(args.TariffCertPath, args.TariffCertPass);
                 evcc.ConfirmMetering = !args.NoMeteringConfirmation;
+                evcc.StopOnMeteringDeviation = args.StopOnMeterDeviation;
                 await evcc.RunAsync();
                 Console.WriteLine($"  {evcc.Exchanges} exchanges, {evcc.BytesOnWire} bytes on the wire (request side), " +
                                   $"auth: {evcc.AuthorizationMode}, session setup: {evcc.SessionSetupCode}.");
@@ -369,6 +374,9 @@ namespace cloud.charging.open.protocols.ISO15118.EVCC
                                       "key or without a reading - nothing this vehicle could sign.");
                 if (evcc.Battery is { } b20 && evcc.BatteryStop is { } s20)
                     Console.WriteLine("  " + b20.Describe(s20));
+                if (evcc.MeteringDeviation is { } d20)
+                    Console.WriteLine($"  Ended the charging over the meter, and said so: EVTerminationCode " +
+                                      $"{Metering.MeteringDeviation.TerminationCode}, \"{d20.Explanation}\".");
                 if (evcc.InstalledContractCertificate is not null)
                     Console.WriteLine("  CertificateInstallation: a contract certificate was issued and its private " +
                                       "key unwrapped — the ECDH/AES-GCM round trip closed.");

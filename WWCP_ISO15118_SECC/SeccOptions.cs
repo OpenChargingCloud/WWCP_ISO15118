@@ -38,7 +38,8 @@ namespace cloud.charging.open.protocols.ISO15118.SECC
         string? ServerCertPath, string? ServerCertPass, bool RequireClientCert, string? TrustRootsPath,
         bool Renegotiate, string? TariffCertPath, string? TariffCertPass,
         string? MeterId = null, int ClockSkewSeconds = 0,
-        uint MeteringConfirmationEvery = 0, bool RequireMeteringConfirmation = false)
+        uint MeteringConfirmationEvery = 0, bool RequireMeteringConfirmation = false,
+        double MeterScale = 1d)
     {
 
         /// <summary>The IANA-registered V2G port, so a bare run needs no flag at all.</summary>
@@ -63,6 +64,7 @@ namespace cloud.charging.open.protocols.ISO15118.SECC
             int clockSkewSeconds = 0;
             uint meteringConfirmationEvery = 0;
             bool requireMeteringConfirmation = false;
+            double meterScale = 1d;
 
             for (int i = 0; i < args.Length; i++)
             {
@@ -165,6 +167,15 @@ namespace cloud.charging.open.protocols.ISO15118.SECC
                     case "--meter":
                         meterId = args[++i];
                         break;
+                    // A fault switch on the meter itself: it misreads by this factor, 1.05 = five percent too
+                    // much, in both registers. It still signs what it misread, so the signature holds and only
+                    // the car's own count can catch it (SigningMeter.Scale).
+                    case "--meter-scale":
+                        if (!double.TryParse(args[++i], System.Globalization.NumberStyles.Float,
+                                             System.Globalization.CultureInfo.InvariantCulture, out meterScale) ||
+                            !(meterScale > 0) || double.IsInfinity(meterScale))
+                            throw new ArgumentException($"--meter-scale expects a positive factor such as 1.05, got '{args[i]}'.");
+                        break;
                     // The first fault switch: a controller whose clock is wrong by this much. It moves
                     // the header TimeStamp of every -20 response and nothing else — the meter keeps the
                     // system's time, so the two clocks of one station can be seen to disagree.
@@ -198,12 +209,15 @@ namespace cloud.charging.open.protocols.ISO15118.SECC
             Validate(listenPort, backend, useSdp, iface, useSlac, slacListenPort, pkiDir, mcs, protocol, offerBoth, trustRootsPath, serverCertPath);
             ValidateMeteringConfirmation(meteringConfirmationEvery, requireMeteringConfirmation, meterId, noPnc, protocol, offerBoth);
 
+            if (meterScale != 1d && meterId is null)
+                throw new ArgumentException("--meter-scale needs --meter <id>: it is a fault of the meter, and without one there is none.");
+
             return new SeccOptions(listenPort, protocol, offerBoth, mode, mcs, backend,
                                    useSdp, iface, sdpLoopback, preferDynamic, noPnc, useSlac, slacListenPort, pkiDir,
                                    serverCertPath, serverCertPass, requireClientCert, trustRootsPath,
                                    renegotiate, tariffCertPath, tariffCertPass,
                                    meterId, clockSkewSeconds,
-                                   meteringConfirmationEvery, requireMeteringConfirmation);
+                                   meteringConfirmationEvery, requireMeteringConfirmation, meterScale);
         }
 
         /// <summary>
@@ -314,6 +328,9 @@ namespace cloud.charging.open.protocols.ISO15118.SECC
             "                                      FAILED_MeteringSignatureNotValid, ending the session\n" +
             "  Faults: --clock-skew <seconds>      run the controller's clock this far ahead (negative:\n" +
             "                                      behind). The meter keeps the system's time.\n" +
+            "          --meter-scale <factor>      the meter misreads by this factor (1.05 = 5 % too much)\n" +
+            "                                      and signs what it misread; needs --meter. A car run\n" +
+            "                                      with --stop-on-meter-deviation ends the session over it.\n" +
             "\n" +
             "The car is the other program: WWCP_ISO15118_EVCC.";
     }

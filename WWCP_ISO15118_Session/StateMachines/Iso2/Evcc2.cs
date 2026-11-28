@@ -226,7 +226,44 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
             _stationReadings.Add(reading);
             OnStationReading?.Invoke(reading);
 
+            if (StopOnMeteringDeviation is { } limit && MeteringDeviation is null &&
+                limit.ExceededBy(reading.StationNetWh, reading.VehicleWh))
+            {
+                MeteringDeviation = new MeteringDeviation(reading, limit.LimitWh(reading.StationNetWh));
+                OnMeteringDeviation?.Invoke(MeteringDeviation);
+            }
+
         }
+
+        /// <summary>
+        /// When set, this vehicle <b>ends the charging</b> once a station reading strays further from its own
+        /// count than the limit allows. Null, the default, never stops over the meter.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// The case a note to the metering-receipt clause of the 2022 draft of ISO 15118-2 (8.6.3.2) foresees:
+        /// a vehicle that finds the energy it received diverging from the station's figure may stop and keep
+        /// an error entry of its own, to find a tap between station and car. <see cref="MeteringDeviation"/> is
+        /// that entry. Unlike in ISO 15118-20 it stays in the vehicle, because the -2 <c>SessionStopReq</c>
+        /// carries no reason.
+        /// </para>
+        /// <para>
+        /// A receipt the station asked for in the same iteration is still answered first: it is not optional
+        /// (<c>[V2G2-408]</c>, <c>[V2G2-789]</c>), and it confirms receipt, not the amount. Then the iteration
+        /// ends as a station's <c>StopCharging</c> would end it, with <c>Terminate</c>.
+        /// </para>
+        /// </remarks>
+        public MeteringDeviationLimit? StopOnMeteringDeviation { get; set; }
+
+        /// <summary>The reading this vehicle ended the charging over, or null if it did not.</summary>
+        public MeteringDeviation? MeteringDeviation { get; private set; }
+
+        /// <summary>Called once, when a reading crosses <see cref="StopOnMeteringDeviation"/>.</summary>
+        public Action<MeteringDeviation>? OnMeteringDeviation { get; set; }
+
+        /// <summary>Whether the charge loop ends after this iteration: the station told the vehicle to, or
+        /// the vehicle decided to over the meter.</summary>
+        private bool EndingCharge => TerminatedByStation || MeteringDeviation is not null;
 
         /// <summary>How to end the session: <c>Terminate</c> (default) or <c>Pause</c> — after a pause the
         /// caller reconnects and resumes via <see cref="ResumeSessionId"/> ([V2G2-740]).</summary>
@@ -461,7 +498,7 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
             // Three iterations stand in for a session when there is no battery; with one, the loop ends
             // when the car is done. Same rule as the -20 side, and the same reason it is opt-in: every
             // recorded run was taken at three.
-            for (int cycle = 0; !TerminatedByStation && (Battery is null ? cycle < 3 : BatteryStop is null); cycle++)
+            for (int cycle = 0; !EndingCharge && (Battery is null ? cycle < 3 : BatteryStop is null); cycle++)
             {
                 var energyBefore = Meter.Energy;
                 // A Contract SECC may demand a receipt (ReceiptRequired) in its status response — answer with
@@ -514,7 +551,7 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
                 // Renegotiation ([V2G2-841]) — reactive (the SECC notified ReNegotiation) or proactive
                 // (Renegotiate option, once): PowerDelivery(Renegotiate) → fresh ChargeParameterDiscovery →
                 // PowerDelivery(Start), then the charging loop continues. Not in a charging told to stop.
-                if (!TerminatedByStation && !renegotiated && (notification == EVSENotification.ReNegotiation || Renegotiate))
+                if (!EndingCharge && !renegotiated && (notification == EVSENotification.ReNegotiation || Renegotiate))
                 {
                     renegotiated = true;
                     Renegotiations++;
@@ -537,11 +574,13 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
                     Battery.Add(Meter.Energy - energyBefore);
                     if (TerminatedByStation)
                         BatteryStop = Simulation.ChargeStop.StationTerminated;
+                    else if (MeteringDeviation is not null)
+                        BatteryStop = Simulation.ChargeStop.MeteringDeviation;
                     else if (Battery.Stop is var stop && stop != Simulation.ChargeStop.Running)
                         BatteryStop = stop;
                 }
 
-                if (!TerminatedByStation)
+                if (!EndingCharge)
                     await pollDelay.Wait(ChargeLoopInterval ?? PollInterval, ct);
             }
 
@@ -550,8 +589,9 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
             // ── STOP ───────────────────────────────────────────────────────────
             if (mode == PowerMode.Dc)
                 await Send<WeldingDetectionResType>(new WeldingDetectionReqType(EvStatus()), ct);
-            // Told to stop by the station: ended for good, whatever this vehicle would otherwise have done.
-            await Send<SessionStopResType>(new SessionStopReqType(TerminatedByStation ? ChargingSession.Terminate : StopMode), ct);
+            // Told to stop by the station, or stopped over the meter: ended for good, whatever this vehicle
+            // would otherwise have done. -2 has no field for the reason; MeteringDeviation keeps it here.
+            await Send<SessionStopResType>(new SessionStopReqType(EndingCharge ? ChargingSession.Terminate : StopMode), ct);
         }
 
         /// <summary>Polls ChargeParameterDiscovery until Finished, then evaluates the SASchedule offer:

@@ -73,14 +73,58 @@ public sealed class SigningMeter
     /// </summary>
     public ECDsa PublicKey => ECDsa.Create(key.ExportParameters(includePrivateParameters: false));
 
+    /// <summary>
+    /// A <b>fault switch</b>: the factor by which this meter misreads what flows through it. 1 is a correct
+    /// meter, 1.05 one that counts five percent too much, in both registers.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The scaling error of Chargy in the Vehicle's error patterns: a fixed factor at every power, the
+    /// signature of a wrong transformer ratio or cable-loss compensation. The meter signs what it misread,
+    /// so the signature still verifies. Only a second measurement can see it, and that is the point of
+    /// having one: the vehicle's own count is what a station with this switch set should be caught by.
+    /// </para>
+    /// <para>
+    /// Whole watt-hours are added per iteration, so the fraction a factor leaves over is carried to the
+    /// next one rather than rounded away each time. Otherwise a 5 % error on 37 Wh iterations would read
+    /// as 2.7 %.
+    /// </para>
+    /// </remarks>
+    public double Scale
+    {
+        get => scale;
+        init
+        {
+            if (!(value > 0) || double.IsInfinity(value))
+                throw new ArgumentOutOfRangeException(nameof(Scale), value, "a meter's scale is a positive factor");
+            scale = value;
+        }
+    }
+
+    private readonly double scale = 1d;
+    private double chargedCarry, dischargedCarry;
+
     /// <summary>Advances the meter. A simulator needs the reading to move for the demo to mean anything.</summary>
-    public void Add(ulong wattHours) => energyWh += wattHours;
+    public void Add(ulong wattHours) => energyWh += Misread(wattHours, ref chargedCarry);
 
     /// <summary>Advances the meter's <b>discharge</b> register: energy that went from the vehicle to the
     /// station. A second register rather than a signed one, because -20 reports the two directions in
     /// two fields, <c>ChargedEnergyReadingWh</c> and <c>BPT_DischargedEnergyReadingWh</c>, both
     /// unsigned and both only ever rising.</summary>
-    public void AddDischarged(ulong wattHours) => dischargedWh += wattHours;
+    public void AddDischarged(ulong wattHours) => dischargedWh += Misread(wattHours, ref dischargedCarry);
+
+    /// <summary>What this meter books for <paramref name="wattHours"/> that really flowed, under
+    /// <see cref="Scale"/>. Exact while the scale is 1.</summary>
+    private ulong Misread(ulong wattHours, ref double carry)
+    {
+        if (scale == 1d)
+            return wattHours;
+
+        var exact = wattHours * scale + carry;
+        var whole = Math.Floor(exact);
+        carry     = exact - whole;
+        return (ulong) whole;
+    }
 
     /// <summary>Watt-hours discharged so far.</summary>
     private ulong dischargedWh;

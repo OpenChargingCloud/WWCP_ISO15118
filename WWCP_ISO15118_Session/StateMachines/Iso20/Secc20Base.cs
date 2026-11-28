@@ -606,6 +606,14 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
 
                 Paused = stopReq.ChargingSession == ChargingSession.Pause;
                 Phase = Phase20.Done;
+
+                if (stopReq.EVTerminationCode is not null || stopReq.EVTerminationExplanation is not null)
+                {
+                    EvTerminationCode        = stopReq.EVTerminationCode;
+                    EvTerminationExplanation = stopReq.EVTerminationExplanation;
+                    OnEvTermination?.Invoke(EvTerminationCode, EvTerminationExplanation);
+                }
+
                 return (MessageSet.Iso20CommonMessages, SessionStop(stopReq));
             }
 
@@ -1845,5 +1853,24 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
 
         private SessionStopRes SessionStop(SessionStopReq req) =>
             new(SessionCtx.ToCommonHeader(), ResponseCode.OK);
+
+        /// <summary>
+        /// The reason the vehicle gave for ending the session, as a URN (<c>EVTerminationCode</c>), or null
+        /// if it gave none.
+        /// </summary>
+        /// <remarks>
+        /// ISO 15118-20 defines no codes yet, and nothing obliges a station to keep the one it receives.
+        /// This one keeps it, because the code our vehicles send when they stop over the meter
+        /// (<c>Metering.MeteringDeviation.TerminationCode</c>) is the one place a standard message carries
+        /// the vehicle's verdict on the station's reading. Answered <c>OK</c> whatever it says: a reason is
+        /// not a reason to refuse the stop.
+        /// </remarks>
+        public String? EvTerminationCode { get; private set; }
+
+        /// <summary>The vehicle's reason in words (<c>EVTerminationExplanation</c>), or null.</summary>
+        public String? EvTerminationExplanation { get; private set; }
+
+        /// <summary>Called when a vehicle ends the session with a reason: its code, then its explanation.</summary>
+        public Action<String?, String?>? OnEvTermination { get; set; }
     }
 }

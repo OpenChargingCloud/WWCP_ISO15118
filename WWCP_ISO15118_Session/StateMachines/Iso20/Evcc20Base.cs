@@ -471,7 +471,46 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
             _stationReadings.Add(reading);
             OnStationReading?.Invoke(reading);
 
+            if (StopOnMeteringDeviation is { } limit && MeteringDeviation is null &&
+                limit.ExceededBy(reading.StationNetWh, reading.VehicleWh))
+            {
+                MeteringDeviation = new Metering.MeteringDeviation(reading, limit.LimitWh(reading.StationNetWh));
+                OnMeteringDeviation?.Invoke(MeteringDeviation);
+            }
+
         }
+
+        /// <summary>
+        /// When set, this vehicle <b>ends the charging</b> once a station reading strays further from its own
+        /// count than the limit allows, and says why in the <c>SessionStopReq</c>. Null, the default, never
+        /// stops over the meter.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// The one move ISO 15118-20 gives a vehicle that finds the reading cannot be right. It may not
+        /// withhold the confirmation the station asks for (<c>[V2G20-1084]</c>), and the confirmation only
+        /// says the reading was received (note to <c>[V2G20-1808]</c>), so it keeps confirming. What it can
+        /// do is end the session with <c>EVTerminationCode</c> and <c>EVTerminationExplanation</c>
+        /// (<see cref="Metering.MeteringDeviation"/>).
+        /// </para>
+        /// <para>
+        /// Decided per reading, after the reading is paired with the vehicle's count of the same iteration,
+        /// and acted on once that iteration is finished, as a station's <c>Terminate</c> is: power delivery
+        /// is stopped, a renegotiation asked for as well is not gone round, and the session ends with
+        /// <see cref="ChargingSession.Terminate"/> whatever <see cref="StopMode"/> says.
+        /// </para>
+        /// </remarks>
+        public Metering.MeteringDeviationLimit? StopOnMeteringDeviation { get; set; }
+
+        /// <summary>The reading this vehicle ended the charging over, or null if it did not.</summary>
+        public Metering.MeteringDeviation? MeteringDeviation { get; private set; }
+
+        /// <summary>Called once, when a reading crosses <see cref="StopOnMeteringDeviation"/>.</summary>
+        public Action<Metering.MeteringDeviation>? OnMeteringDeviation { get; set; }
+
+        /// <summary>Whether the charge loop ends after this iteration: the station told the vehicle to, or
+        /// the vehicle decided to over the meter.</summary>
+        private Boolean EndingCharge => TerminatedByStation || MeteringDeviation is not null;
 
         /// <summary>How many service renegotiations this session ran ([V2G20-1477]).</summary>
         public Int32 Renegotiations { get; private set; }
@@ -950,10 +989,10 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
             }
 
             if (Battery is null)
-                for (int cycle = 0; cycle < 3 && !TerminatedByStation; cycle++)
+                for (int cycle = 0; cycle < 3 && !EndingCharge; cycle++)
                 {
                     await RunChargeLoopIterationAsync(ct);
-                    if (!TerminatedByStation)
+                    if (!EndingCharge)
                         await pollDelay.Wait(PollInterval, ct);
                 }
             else
@@ -964,11 +1003,13 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
                     var before = Meter.Energy;
                     await RunChargeLoopIterationAsync(ct);
                     Battery.Add(Meter.Energy - before);
-                    if (!TerminatedByStation)
+                    if (!EndingCharge)
                         await pollDelay.Wait(PollInterval, ct);
                 }
-                while (!TerminatedByStation && (stop = Battery.Stop) == ChargeStop.Running);
-                BatteryStop = TerminatedByStation ? ChargeStop.StationTerminated : stop;
+                while (!EndingCharge && (stop = Battery.Stop) == ChargeStop.Running);
+                BatteryStop = TerminatedByStation         ? ChargeStop.StationTerminated
+                            : MeteringDeviation is not null ? ChargeStop.MeteringDeviation
+                            :                                 stop;
             }
 
             // Power off either way: a renegotiation stops delivery too, and the contactor must be open
@@ -977,7 +1018,7 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
                 dest => new PowerDeliveryReq(SessionCtx.ToCommonHeader(), Processing.Finished, ChargeProgress.Stop, null, null)
                     .TryEncode(dest, out int n) ? n : throw EncodeFailed(), ct);
 
-            if (!_renegotiationRequested || TerminatedByStation)
+            if (!_renegotiationRequested || EndingCharge)
                 break;
 
             _renegotiationRequested = false;
@@ -996,11 +1037,15 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
 
             await RunPostChargeSequenceAsync(ct);
 
-            // Terminated by the station: ended for good, whatever this vehicle would otherwise have done.
-            var stopMode = TerminatedByStation ? ChargingSession.Terminate : StopMode;
+            // Terminated by the station, or by this vehicle over the meter: ended for good, whatever this
+            // vehicle would otherwise have done. Only the second has a reason of the vehicle's to give.
+            var stopMode = EndingCharge ? ChargingSession.Terminate : StopMode;
+            var reason   = MeteringDeviation;
 
             await Exchange<SessionStopRes>(MessageSet.Iso20CommonMessages,
-                dest => new SessionStopReq(SessionCtx.ToCommonHeader(), stopMode, null, null)
+                dest => new SessionStopReq(SessionCtx.ToCommonHeader(), stopMode,
+                                           reason is null ? null : Metering.MeteringDeviation.TerminationCode,
+                                           reason?.Explanation)
                     .TryEncode(dest, out int n) ? n : throw EncodeFailed(), ct);
         }
 

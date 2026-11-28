@@ -46,8 +46,9 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
 
         /// <summary>
         /// Ask the vehicle to discharge at this power, in watts, in every charge loop of a bidirectional
-        /// session in <b>Dynamic</b> control mode. Null (the default) offers charging, as this station always
-        /// did.
+        /// session in <b>Dynamic</b> control mode, and offer a <c>DischargingSchedule</c> down to it in
+        /// <b>Scheduled</b> mode, where the vehicle chooses. Null (the default) offers charging, as this
+        /// station always did.
         /// </summary>
         /// <remarks>
         /// <para>
@@ -65,6 +66,11 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
         /// </para>
         /// </remarks>
         public double? DischargePowerW { get; init; }
+
+        /// <summary>The <c>DischargingSchedule</c>'s bound: <see cref="DischargePowerW"/>, held inside this
+        /// outlet's 22 kW.</summary>
+        protected override double? ScheduledDischargeLimitW
+            => DischargePowerW is { } watts ? Math.Min(watts, MaxPowerW) : null;
 
         /// <summary>Answers AC charge-parameter discovery in kind, and refuses a direction that contradicts
         /// the selected service — see <see cref="Secc20Dc.HandleChargeParameterDiscovery"/> for the rule, the

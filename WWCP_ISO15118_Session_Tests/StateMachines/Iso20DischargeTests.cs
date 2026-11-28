@@ -257,6 +257,196 @@ public class Iso20DischargeTests
 
     #endregion
 
+    // ── Scheduled mode ────────────────────────────────────────────────────────
+    //
+    // The vehicle names the setpoint, the station bounds it with the tuple's DischargingSchedule
+    // ([V2G20-1319], [V2G20-1547], [V2G20-1559]). The same station option as Dynamic offers the schedule;
+    // Evcc20Base.ScheduledDischargePowerW is the vehicle deciding to use it. Without a battery a session is
+    // three loops of one minute each: 24 kW is 400 Wh a loop, 12 kW 200 Wh.
+
+    #region ADcVehicleGivesBackInsideTheSchedule(WantedW, ExpectedWh)
+
+    /// <summary>
+    /// A station offering 60 A at 400 V, 24 kW: a car wanting 12 kW back gives 12 kW, one wanting 60 kW is
+    /// held to the 24 kW the schedule allows.
+    /// </summary>
+    [TestCase(12_000, 600UL)]
+    [TestCase(60_000, 1_200UL)]
+    public async Task ADcVehicleGivesBackInsideTheSchedule(Double WantedW, UInt64 ExpectedWh)
+    {
+
+        var (vehicleEnd, stationEnd) = InMemoryStream.Pair();
+        var meter   = Meter();
+        var station = new Secc20Dc(TimeSpan.FromSeconds(60), TimeProvider.System) {
+                          InstalledMeter     = meter,
+                          DischargeCurrent_A = 60
+                      };
+        var vehicle = new Evcc20Dc(vehicleEnd, TimeProvider.System, new NoDelay(), TimeSpan.FromSeconds(5)) {
+                          PreferBidirectionalService = true,
+                          ScheduledDischargePowerW   = WantedW
+                      };
+
+        await Run(station, vehicle, stationEnd);
+
+        var (charged, discharged, _) = meter.ReadBoth();
+
+        Assert.Multiple(() => {
+            Assert.That(vehicle.SelectedEnergyServiceId, Is.EqualTo(EnergyTransferService.DC_BPT));
+            Assert.That(charged,                         Is.Zero);
+            Assert.That(discharged,                      Is.EqualTo(ExpectedWh));
+            Assert.That(vehicle.Meter.Energy,            Is.EqualTo((double) charged - discharged));
+            AssertTheVehicleAgreesAtEveryReading(vehicle);
+        });
+
+    }
+
+    #endregion
+
+    #region AnAcVehicleGivesBackInsideTheSchedule(WantedW, ExpectedWh)
+
+    /// <summary>The AC side of the same, at a station offering 12 kW: the vehicle reports its discharge
+    /// as a negative <c>EVPresentActivePower</c> from the first loop on, and the station meters it.</summary>
+    [TestCase(6_000,  300UL)]
+    [TestCase(30_000, 600UL)]
+    public async Task AnAcVehicleGivesBackInsideTheSchedule(Double WantedW, UInt64 ExpectedWh)
+    {
+
+        var (vehicleEnd, stationEnd) = InMemoryStream.Pair();
+        var meter   = Meter();
+        var station = new Secc20Ac(TimeSpan.FromSeconds(60), TimeProvider.System) {
+                          InstalledMeter  = meter,
+                          DischargePowerW = 12_000
+                      };
+        var vehicle = new Evcc20Ac(vehicleEnd, TimeProvider.System, new NoDelay(), TimeSpan.FromSeconds(5)) {
+                          PreferBidirectionalService = true,
+                          ScheduledDischargePowerW   = WantedW
+                      };
+
+        await Run(station, vehicle, stationEnd);
+
+        var (charged, discharged, _) = meter.ReadBoth();
+
+        Assert.Multiple(() => {
+            Assert.That(vehicle.SelectedEnergyServiceId, Is.EqualTo(EnergyTransferService.AC_BPT));
+            Assert.That(charged,                         Is.Zero, "a Scheduled car decides from the first loop");
+            Assert.That(discharged,                      Is.EqualTo(ExpectedWh));
+            Assert.That(vehicle.Meter.Energy,            Is.EqualTo((double) charged - discharged));
+            AssertTheVehicleAgreesAtEveryReading(vehicle);
+        });
+
+    }
+
+    #endregion
+
+    #region WithoutAnOfferTheVehicleCharges(Ac)
+
+    /// <summary>A vehicle that would give back, at a station that offers no DischargingSchedule: an
+    /// ordinary charging session, because there is nothing to give back inside.</summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task WithoutAnOfferTheVehicleCharges(Boolean Ac)
+    {
+
+        var (vehicleEnd, stationEnd) = InMemoryStream.Pair();
+        var meter = Meter();
+
+        Secc20Base station = Ac ? new Secc20Ac(TimeSpan.FromSeconds(60), TimeProvider.System) { InstalledMeter = meter }
+                                : new Secc20Dc(TimeSpan.FromSeconds(60), TimeProvider.System) { InstalledMeter = meter };
+        Evcc20Base vehicle = Ac ? new Evcc20Ac(vehicleEnd, TimeProvider.System, new NoDelay(), TimeSpan.FromSeconds(5))
+                                      { PreferBidirectionalService = true, ScheduledDischargePowerW = 12_000 }
+                                : new Evcc20Dc(vehicleEnd, TimeProvider.System, new NoDelay(), TimeSpan.FromSeconds(5))
+                                      { PreferBidirectionalService = true, ScheduledDischargePowerW = 12_000 };
+
+        await Run(station, vehicle, stationEnd);
+
+        var (charged, discharged, _) = meter.ReadBoth();
+
+        Assert.Multiple(() => {
+            Assert.That(charged,    Is.GreaterThan(0UL));
+            Assert.That(discharged, Is.Zero);
+        });
+
+    }
+
+    #endregion
+
+    #region ADcStationServesNoDischargeItNeverOffered(Bidirectional)
+
+    /// <summary>A car that asks for −50 A on its own, unbidden by any schedule.</summary>
+    private sealed class CarTakingBackUnasked(Stream stream)
+        : Evcc20Dc(stream, TimeProvider.System, new NoDelay(), TimeSpan.FromSeconds(5))
+    {
+        protected override ISO15118_20.DC.Generated.RationalNumberType LoopTargetCurrent => new(0, -50);
+    }
+
+    /// <summary>
+    /// A negative Scheduled setpoint at a station that offered no discharge is served as zero, in a
+    /// bidirectional session and a charge-only one alike. Until 2026-11-28 it was served as asked: any
+    /// Scheduled request with a negative <c>EVTargetCurrent</c> discharged the vehicle.
+    /// </summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task ADcStationServesNoDischargeItNeverOffered(Boolean Bidirectional)
+    {
+
+        var (vehicleEnd, stationEnd) = InMemoryStream.Pair();
+        var meter   = Meter();
+        var station = new Secc20Dc(TimeSpan.FromSeconds(60), TimeProvider.System) { InstalledMeter = meter };
+        var vehicle = new CarTakingBackUnasked(vehicleEnd) { PreferBidirectionalService = Bidirectional };
+
+        await Run(station, vehicle, stationEnd);
+
+        var (charged, discharged, _) = meter.ReadBoth();
+
+        Assert.Multiple(() => {
+            Assert.That(discharged,           Is.Zero, "the station took energy it never offered to take");
+            Assert.That(charged,              Is.Zero);
+            Assert.That(vehicle.Meter.Energy, Is.Zero);
+        });
+
+    }
+
+    #endregion
+
+    #region AScheduledDcVehicleStopsGivingAtEmpty()
+
+    /// <summary>
+    /// Scheduled mode with a pack: 36 kW out of a 600 Wh pack is one loop's worth. Then the setpoint goes
+    /// to zero, inside both schedules, and the station's register stops at what the pack held.
+    /// </summary>
+    [Test]
+    public async Task AScheduledDcVehicleStopsGivingAtEmpty()
+    {
+
+        var (vehicleEnd, stationEnd) = InMemoryStream.Pair();
+        var meter   = Meter();
+        var pack    = new EvBattery(1.2, 50) { MaxIterations = 4 };
+        var station = new Secc20Dc(TimeSpan.FromSeconds(60), TimeProvider.System) {
+                          InstalledMeter     = meter,
+                          DischargeCurrent_A = 90
+                      };
+        var vehicle = new Evcc20Dc(vehicleEnd, TimeProvider.System, new NoDelay(), TimeSpan.FromSeconds(5)) {
+                          PreferBidirectionalService = true,
+                          ScheduledDischargePowerW   = 36_000,
+                          Battery                    = pack
+                      };
+
+        await Run(station, vehicle, stationEnd);
+
+        var (charged, discharged, _) = meter.ReadBoth();
+
+        Assert.Multiple(() => {
+            Assert.That(pack.Iterations,  Is.EqualTo(4));
+            Assert.That(pack.SoC,         Is.Zero);
+            Assert.That(pack.DeliveredWh, Is.EqualTo(-600));
+            Assert.That(discharged,       Is.EqualTo(600UL));
+            Assert.That(charged,          Is.Zero, "an empty car asks for zero, not for a charge");
+        });
+
+    }
+
+    #endregion
+
     #region (private static) AssertTheVehicleAgreesAtEveryReading(Vehicle)
 
     /// <summary>

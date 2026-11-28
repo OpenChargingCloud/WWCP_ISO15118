@@ -57,8 +57,13 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
     /// <c>[V2G20-1811]</c> allows.
     /// </para>
     /// <para>
-    /// <b>Discharge is not checked here, and need not be.</b> This car only charges, so every entry is at
-    /// or above zero, and a discharging schedule — a lower bound — cannot be undercut by it.
+    /// <b>Discharging follows the other schedule.</b> A car that gives energy back in a Scheduled
+    /// bidirectional session projects negative entries (the note to `[V2G20-1010]` allows both signs), and
+    /// then it is the tuple's <c>DischargingSchedule</c> that bounds them from below (`[V2G20-1559]`). So
+    /// the entries follow that schedule's slots instead, each at the car's discharge or the slot's,
+    /// whichever is smaller in size, and zero outside them (`[V2G20-1811]` again). A negative entry cannot
+    /// exceed the charging schedule's bound, which is never below zero. A car that only charges never
+    /// reads the discharging schedule, since a lower bound cannot be undercut by entries at or above zero.
     /// </para>
     /// <para>
     /// <b>Dynamic mode</b> has no tuple to follow, so its profile stays the car's own curve, one hour at
@@ -87,7 +92,10 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
         /// <param name="seccTimeSeconds">SECC time now, in seconds: the <c>TimeStamp</c> of the station's
         /// latest response.</param>
         /// <param name="dynamic">Whether this session runs in Dynamic control mode.</param>
-        public static EVPowerProfileType Build(ScheduleExchangeRes scheduleRes, ulong seccTimeSeconds, bool dynamic)
+        /// <param name="dischargeW">The power the car gives back, as a magnitude, when it discharges in a
+        /// Scheduled session whose tuple carries a <c>DischargingSchedule</c>; null when it charges.</param>
+        public static EVPowerProfileType Build(ScheduleExchangeRes scheduleRes, ulong seccTimeSeconds, bool dynamic,
+                                               double? dischargeW = null)
         {
 
             var tuple = dynamic ? null : scheduleRes.Scheduled_SEResControlMode?.ScheduleTuple.FirstOrDefault();
@@ -104,13 +112,31 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
                 EVPowerProfileEntries: new EVPowerProfileEntryListType(
                     tuple is null
                         ? new[] { new PowerScheduleEntryType(UnboundedDuration, TargetPower, null, null) }
-                        : Follow(tuple.ChargingSchedule.PowerSchedule, seccTimeSeconds)));
+                        : dischargeW is { } giving && tuple.DischargingSchedule is { } discharging
+                            ? Follow(discharging.PowerSchedule, seccTimeSeconds, slot => DischargeCapped(slot, giving))
+                            : Follow(tuple.ChargingSchedule.PowerSchedule, seccTimeSeconds)));
 
         }
 
 
+        /// <summary>
+        /// What a car giving back <paramref name="dischargeW"/> may give in the slot of a
+        /// <c>DischargingSchedule</c> active at <paramref name="nowSeconds"/>, as a magnitude: the smaller of
+        /// the two, and zero when no slot is active then.
+        /// </summary>
+        /// <remarks>The car's setpoint in the charge loop comes from here, so the loop and the profile
+        /// it projected cannot disagree.</remarks>
+        public static double DischargeGranted(PowerScheduleType dischargingSchedule, ulong nowSeconds, double dischargeW)
+            => -Watts(Follow(dischargingSchedule, nowSeconds, slot => DischargeCapped(slot, dischargeW))[0].Power);
+
+
         /// <summary>The entries that follow <paramref name="schedule"/> from <paramref name="nowSeconds"/> on.</summary>
         public static IReadOnlyList<PowerScheduleEntryType> Follow(PowerScheduleType schedule, ulong nowSeconds)
+            => Follow(schedule, nowSeconds, Capped);
+
+        /// <summary>The same, with <paramref name="power"/> deciding what each slot's entry carries.</summary>
+        public static IReadOnlyList<PowerScheduleEntryType> Follow(PowerScheduleType schedule, ulong nowSeconds,
+                                                                   System.Func<PowerScheduleEntryType, RationalNumberType> power)
         {
 
             var entries   = new List<PowerScheduleEntryType>();
@@ -129,7 +155,7 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
                 var slotEnd = slotStart + slot.Duration;
                 if (slotEnd > cursor)
                 {
-                    entries.Add(new PowerScheduleEntryType((uint) (slotEnd - cursor), Capped(slot), null, null));
+                    entries.Add(new PowerScheduleEntryType((uint) (slotEnd - cursor), power(slot), null, null));
                     cursor = slotEnd;
                 }
                 slotStart = slotEnd;
@@ -169,6 +195,32 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
 
         }
 
+
+        /// <summary>
+        /// The car's discharge, <paramref name="dischargeW"/> as a magnitude, held inside what a
+        /// <c>DischargingSchedule</c> slot allows: the negative entry nearer zero.
+        /// </summary>
+        /// <remarks>
+        /// Totals only, unlike <see cref="Capped"/>: the per-phase reading of a discharge bound would need
+        /// the weakest phase taken by its size, and no station here sends per-phase discharge slots. A slot
+        /// above zero, which `[V2G20-1035]` does not allow in this schedule, caps the discharge at zero rather
+        /// than inviting a charge.
+        /// </remarks>
+        public static RationalNumberType DischargeCapped(PowerScheduleEntryType slot, double dischargeW)
+        {
+            var bound = System.Math.Min(0, Watts(slot.Power));
+            return TowardZero(System.Math.Max(-System.Math.Abs(dischargeW), bound));
+        }
+
+        /// <summary>The representable value nearest <paramref name="watts"/> on the side of zero, so a
+        /// negative bound or setpoint is never rounded past what it meant.</summary>
+        public static RationalNumberType TowardZero(double watts)
+        {
+            sbyte exponent = 0;
+            while (System.Math.Abs(watts / System.Math.Pow(10, exponent)) > short.MaxValue)
+                exponent++;
+            return new RationalNumberType(exponent, (short) System.Math.Truncate(watts / System.Math.Pow(10, exponent)));
+        }
 
         public static double Watts(RationalNumberType value)
             => value.Value * System.Math.Pow(10, value.Exponent);

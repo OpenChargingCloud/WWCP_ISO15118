@@ -1462,6 +1462,25 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
             => EnergyTransferService.IsBidirectional(SelectedEnergyServiceId);
 
         /// <summary>
+        /// How much power this station lets the vehicle give back in a <b>Scheduled</b> bidirectional
+        /// session, in watts, as a magnitude: the bound of the <c>DischargingSchedule</c> it offers. Null,
+        /// the default, offers none, and a Scheduled session then only charges.
+        /// </summary>
+        /// <remarks>
+        /// Each station derives it from its own discharge option, so one setting covers both control modes.
+        /// In Dynamic mode the station sets the operating point and asks for that much back. In Scheduled
+        /// mode the vehicle names the setpoint itself, and the most a station can do is bound it.
+        /// </remarks>
+        protected virtual double? ScheduledDischargeLimitW => null;
+
+        /// <summary>
+        /// Whether the last <c>ScheduleExchangeRes</c> offered a <c>DischargingSchedule</c>, so a negative
+        /// setpoint in the Scheduled charge loop is inside what this station agreed to. False until then,
+        /// and false in Dynamic mode, which has no schedule.
+        /// </summary>
+        protected bool DischargingScheduleOffered { get; private set; }
+
+        /// <summary>
         /// ServiceDetail and ServiceSelection, both refusing an id this station never advertised.
         /// </summary>
         /// <remarks>
@@ -1564,7 +1583,8 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
             // EV gets the schedule-tuple offer below.
             // What the car chose, recorded before it is answered — see EvControlModeIsDynamic. This is the
             // one message that carries the decision, so it is the only place it can be read.
-            EvControlModeIsDynamic = req.Dynamic_SEReqControlMode is not null;
+            EvControlModeIsDynamic     = req.Dynamic_SEReqControlMode is not null;
+            DischargingScheduleOffered = false;
 
             if (req.Dynamic_SEReqControlMode is not null)
                 return new(SessionCtx.ToCommonHeader(), ResponseCode.OK, Processing.Finished, GoToPause: false,
@@ -1606,11 +1626,50 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
 
             var scheduleTuple = new ScheduleTupleType(ScheduleTupleID: 1,
                 ChargingSchedule: chargingSchedule,
-                DischargingSchedule: null);
+                DischargingSchedule: DischargingSchedule(nowS));
+            DischargingScheduleOffered = scheduleTuple.DischargingSchedule is not null;
 
             return new(header, ResponseCode.OK, Processing.Finished, GoToPause: false,
                 Dynamic_SEResControlMode: null,
                 Scheduled_SEResControlMode: new Scheduled_SEResControlModeType(new[] { scheduleTuple }));
+        }
+
+        /// <summary>
+        /// The <c>DischargingSchedule</c> of the offered tuple: one hour at minus
+        /// <see cref="ScheduledDischargeLimitW"/> from <paramref name="nowS"/>, or null when this station
+        /// offers no discharge or the selected service is not bidirectional.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// Optional in the tuple (`[V2G20-1319]`), and the only place a Scheduled session states how far
+        /// the vehicle may go the other way. Its power values are negative or zero (`[V2G20-1035]`, and the
+        /// note to the entry type that says so for this schedule). The vehicle has to stay inside it as
+        /// well as inside the charging one (`[V2G20-1547]`, `[V2G20-1559]`).
+        /// </para>
+        /// <para>
+        /// The same anchor and the same hour as the charging schedule beside it, so the two describe one
+        /// envelope. Its price schedule is a single flat level, the compact form the charging schedule uses
+        /// by default: the type requires one (`[V2G20-2176]`), and in a discharging schedule a level reads
+        /// as a refund indication for power below zero (`[V2G20-2168]`). The signed
+        /// <c>AbsolutePriceSchedule</c> stays on the charging side, because that is the one the signature
+        /// covers.
+        /// </para>
+        /// </remarks>
+        private ChargingScheduleType? DischargingSchedule(ulong nowS)
+        {
+
+            if (!BidirectionalServiceSelected || ScheduledDischargeLimitW is not { } limit || limit <= 0)
+                return null;
+
+            return new ChargingScheduleType(
+                new PowerScheduleType(TimeAnchor: nowS * 1_000, AvailableEnergy: null, PowerTolerance: null,
+                    new PowerScheduleEntryListType(new[] {
+                        new PowerScheduleEntryType(Duration: 3600, Power: Iso20EvPowerProfile.TowardZero(-limit), null, null) })),
+                AbsolutePriceSchedule: null,
+                new PriceLevelScheduleType(Id: null, TimeAnchor: nowS * 1_000_000, PriceScheduleID: 2,
+                    PriceScheduleDescription: null, NumberOfPriceLevels: 1,
+                    new PriceLevelScheduleEntryListType(new[] { new PriceLevelScheduleEntryType(Duration: 3600, PriceLevel: 0) })));
+
         }
 
         /// <summary>The rich -20 tariff: energy fees per power band (≤ 11 kW cheap, above pricier), stepping

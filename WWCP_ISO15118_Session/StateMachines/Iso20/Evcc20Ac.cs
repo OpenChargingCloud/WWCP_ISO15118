@@ -77,9 +77,16 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
         /// 0 W, neither the export it cannot give nor the charge nobody asked for. Read here rather than
         /// when the target arrives, so it sees the pack after this iteration has been counted.
         /// </para>
+        /// <para>
+        /// In a Scheduled bidirectional session the car decides to give back instead
+        /// (<see cref="Evcc20Base.ScheduledDischargePowerW"/>), and reports that discharge here, negative,
+        /// rounded towards zero so it stays inside the <c>DischargingSchedule</c>. Zero once the pack is
+        /// empty, as above.
+        /// </para>
         /// </remarks>
         private Ac20.RationalNumberType PresentActivePower
             => (_dischargeTarget is { } asked ? (OffersDischarge ? asked : Rat(0)) : null)
+               ?? (ScheduledDischargeW is { } giving ? Watts(-Math.Floor(giving)) : null)
                ?? (Battery is { RequestedPowerW: > 0 } b
                        ? Watts(Math.Min(MaxActivePowerW, b.RequestedPowerW * b.PowerFactor))
                        : Rat(2_200, 1));   // 22 kW, and this exact encoding — the corpus recorded it

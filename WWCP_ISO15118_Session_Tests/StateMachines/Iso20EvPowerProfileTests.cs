@@ -191,6 +191,55 @@ namespace cloud.charging.open.protocols.ISO15118.Session.Tests.StateMachines
             Assert.That(Iso20EvPowerProfile.Watts(value), Is.GreaterThan(123_000));
         }
 
+        /// <summary>The offer above with a <c>DischargingSchedule</c> beside the charging one.</summary>
+        private static ScheduleExchangeRes OfferWithDischarge(UInt64 anchorSeconds, PowerScheduleEntryType charging,
+                                                              params PowerScheduleEntryType[] discharging)
+        {
+            var offer = Offer(anchorSeconds, charging);
+            var tuple = offer.Scheduled_SEResControlMode!.ScheduleTuple[0] with {
+                            DischargingSchedule = new ChargingScheduleType(
+                                new PowerScheduleType(anchorSeconds * 1000, null, null, new PowerScheduleEntryListType(discharging)),
+                                AbsolutePriceSchedule: null, PriceLevelSchedule: null) };
+            return offer with { Scheduled_SEResControlMode = new Scheduled_SEResControlModeType(new[] { tuple }) };
+        }
+
+        /// <summary>
+        /// A car giving back projects negative entries, each held to the discharging slot it falls in
+        /// (`[V2G20-1559]`): 20 kW asked of a schedule that allows 11 kW, then 30 kW, then 5 kW is −11, −20
+        /// and −5 kW, and nothing past the schedule's end.
+        /// </summary>
+        [Test]
+        public void ADischargingCarFollowsTheDischargingSchedule_HeldToEachSlot()
+        {
+            var offer   = OfferWithDischarge(Now, Slot(3600, KW(22)),
+                                             Slot(600, KW(-11)), Slot(600, KW(-30)), Slot(600, KW(-5)));
+            var profile = Iso20EvPowerProfile.Build(offer, Now, dynamic: false, dischargeW: 20_000);
+
+            var powers  = profile.EVPowerProfileEntries.EVPowerProfileEntry.Select(e => Iso20EvPowerProfile.Watts(e.Power)).ToArray();
+
+            Assert.Multiple(() => {
+                Assert.That(powers, Is.EqualTo(new[] { -11_000d, -20_000d, -5_000d }));
+                Assert.That(profile.EVPowerProfileEntries.EVPowerProfileEntry.Select(e => e.Duration), Is.All.EqualTo(600u));
+                Assert.That(Iso20EvPowerProfile.DischargeGranted(offer.Scheduled_SEResControlMode!.ScheduleTuple[0].DischargingSchedule!.PowerSchedule,
+                                                                 Now, 20_000),
+                            Is.EqualTo(11_000), "the loop's setpoint is the slot active now");
+                Assert.That(Compliant(profile, ScheduleOf(offer)), Is.True, "a negative entry is never above the charging bound");
+            });
+        }
+
+        /// <summary>A discharge bound is never rounded past what it allows: −11 111.7 W goes out as
+        /// −11 111 W, nearer zero, where <see cref="Iso20EvPowerProfile.FromWatts"/> would have gone to
+        /// −11 112 W.</summary>
+        [Test]
+        public void TowardZero_NeverRoundsADischargePastItsBound()
+        {
+            Assert.Multiple(() => {
+                Assert.That(Iso20EvPowerProfile.Watts(Iso20EvPowerProfile.TowardZero(-11_111.7)), Is.EqualTo(-11_111));
+                Assert.That(Iso20EvPowerProfile.Watts(Iso20EvPowerProfile.TowardZero(-123_456.9)),
+                            Is.GreaterThanOrEqualTo(-123_456.9).And.LessThan(-123_000));
+            });
+        }
+
     }
 
 }

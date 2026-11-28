@@ -674,6 +674,37 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
         /// </remarks>
         protected bool OffersDischarge => Battery is not { } b || b.CanDischarge;
 
+        /// <summary>
+        /// Give back this much power, in watts, as a magnitude, in a <b>Scheduled</b> bidirectional session
+        /// whose offered tuple carries a <c>DischargingSchedule</c>. Null, the default, charges, as this car
+        /// always did.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// Scheduled mode leaves the operating point to the car: the station bounds it with the tuple's two
+        /// schedules and the car chooses inside them, free to follow whichever incentive it likes (the
+        /// note to `[V2G20-1319]`). So in Scheduled mode discharging is the car's decision, and this is it.
+        /// In Dynamic mode the station decides, and this has no effect.
+        /// </para>
+        /// <para>
+        /// Held inside the discharging schedule's slot at the time of <c>PowerDeliveryReq</c>
+        /// (`[V2G20-1547]`, `[V2G20-1559]`), and projected as negative entries of the
+        /// <c>EVPowerProfile</c> (see <see cref="Iso20EvPowerProfile"/>). A station offering no
+        /// discharging schedule gets an ordinary charging session. Once the pack is empty
+        /// (<see cref="OffersDischarge"/>) the setpoint is zero, which is inside both schedules.
+        /// </para>
+        /// </remarks>
+        public double? ScheduledDischargePowerW { get; set; }
+
+        /// <summary>
+        /// What this Scheduled session gives back now, in watts, as a magnitude: the discharge granted at
+        /// <c>PowerDeliveryReq</c>, zero once the pack is empty, and null in a session that charges.
+        /// </summary>
+        protected double? ScheduledDischargeW
+            => _scheduledDischargeGrantedW is { } granted ? (OffersDischarge ? granted : 0) : null;
+
+        private double? _scheduledDischargeGrantedW;
+
         /// <summary>The state of charge the car is heading for, as -20's signed-byte percentage, or null
         /// when no target was named.</summary>
         protected sbyte? DeclaredTargetSoCPercent
@@ -1432,10 +1463,27 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
         /// <summary>Builds the EVPowerProfile that <c>PowerDelivery(Start)</c> must carry: anchored at the
         /// station's latest <c>TimeStamp</c> and following the first schedule tuple it offered — see
         /// <see cref="Iso20EvPowerProfile"/> for the rules, and for why the anchor used to be 1970.</summary>
+        /// <remarks>Also where a Scheduled discharge is granted (<see cref="ScheduledDischargePowerW"/>): the
+        /// profile projects it, so it is decided once, here, and the charge loop reads the same figure.</remarks>
         private EVPowerProfileType BuildEvPowerProfile(ScheduleExchangeRes scheduleRes)
-            => Iso20EvPowerProfile.Build(scheduleRes,
-                                         SeccTimeStamp ?? (ulong) clock.GetUtcNow().ToUnixTimeSeconds(),
-                                         PreferDynamicControlMode);
+        {
+
+            var now         = SeccTimeStamp ?? (ulong) clock.GetUtcNow().ToUnixTimeSeconds();
+            var discharging = PreferDynamicControlMode || !BidirectionalService
+                                  ? null
+                                  : scheduleRes.Scheduled_SEResControlMode?.ScheduleTuple.FirstOrDefault()?.DischargingSchedule;
+
+            // A schedule that grants nothing now (it starts later, or has ended) leaves an ordinary charging
+            // session rather than one that projects and asks for zero.
+            _scheduledDischargeGrantedW = discharging is not null && ScheduledDischargePowerW is { } wanted && wanted > 0 &&
+                                          Iso20EvPowerProfile.DischargeGranted(discharging.PowerSchedule, now, wanted) is var granted &&
+                                          granted > 0
+                                              ? granted
+                                              : null;
+
+            return Iso20EvPowerProfile.Build(scheduleRes, now, PreferDynamicControlMode, _scheduledDischargeGrantedW);
+
+        }
 
         /// <summary>
         /// SECC time as the station last stated it: the <c>TimeStamp</c> of its latest response, in seconds.

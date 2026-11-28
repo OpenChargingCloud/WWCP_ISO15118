@@ -84,6 +84,20 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
                                           Math.Max(1, Math.Round(b.RequestedPowerW * b.PowerFactor / LoopNominalVolts))))
                    : Rat(120);
 
+        /// <summary>
+        /// The setpoint of a <b>Scheduled bidirectional</b> loop: negative while the car gives energy back
+        /// (<see cref="Evcc20Base.ScheduledDischargePowerW"/>), the charging setpoint otherwise.
+        /// </summary>
+        /// <remarks>
+        /// The granted discharge at the loop's 400 V, rounded towards zero, so the power it stands for is
+        /// never above what the <c>DischargingSchedule</c> and the profile allow (`[V2G20-1547]`). Held inside
+        /// the declared current envelope, and zero once the pack is empty.
+        /// </remarks>
+        protected Dc20.RationalNumberType ScheduledBptTargetCurrent
+            => ScheduledDischargeW is { } watts
+                   ? Rat((short) -Math.Min(MaxCurrentAmps, Math.Floor(watts / LoopNominalVolts)))
+                   : LoopTargetCurrent;
+
         /// <summary>The declared current envelope as a plain number, for deriving a request from a power.</summary>
         protected virtual short MaxCurrentAmps => 200;
 
@@ -228,7 +242,7 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
                       EVTargetEnergyRequest:  ScheduledTargetEnergy,
                       EVMaximumEnergyRequest: ScheduledMaximumEnergy,
                       EVMinimumEnergyRequest: ScheduledMinimumEnergy,
-                      EVTargetCurrent: LoopTargetCurrent, EVTargetVoltage: Rat(LoopNominalVolts),
+                      EVTargetCurrent: ScheduledBptTargetCurrent, EVTargetVoltage: Rat(LoopNominalVolts),
                       null, null, null, null, null,
                       EVMaximumDischargePower:   Discharging(OffersDischarge ? MaxPower   : Rat(0)),
                       EVMinimumDischargePower:   Discharging(Rat(0)),

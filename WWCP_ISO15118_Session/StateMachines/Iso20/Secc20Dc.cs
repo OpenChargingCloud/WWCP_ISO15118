@@ -86,13 +86,16 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
 
         /// <summary>
         /// Discharge the vehicle at this current, in amperes, in every charge loop of a bidirectional
-        /// session in <b>Dynamic</b> control mode. Null (the default) charges, as this station always did.
+        /// session in <b>Dynamic</b> control mode, and let it discharge up to this current in
+        /// <b>Scheduled</b> mode. Null (the default) charges, as this station always did.
         /// </summary>
         /// <remarks>
         /// <para>
-        /// Dynamic mode because there the station sets the operating point and the vehicle states only its
-        /// limits; in Scheduled mode the vehicle names the setpoint itself. The served current goes out
-        /// negative in <c>EVSEPresentCurrent</c>: negative values are energy from the vehicle to the station
+        /// In Dynamic mode the station sets the operating point and the vehicle states only its limits, so
+        /// the station asks for this much back. In Scheduled mode the vehicle names the setpoint itself, so
+        /// the station offers a <c>DischargingSchedule</c> at this current times its 400 V and serves a
+        /// negative <c>EVTargetCurrent</c> up to it. The served current goes out negative in
+        /// <c>EVSEPresentCurrent</c>: negative values are energy from the vehicle to the station
         /// (`[V2G20-1034]`, `[V2G20-1035]`, and `[V2G20-1213]` for DC BPT). Capped by the current allowed
         /// now, as charging is.
         /// </para>
@@ -103,6 +106,32 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
         /// </para>
         /// </remarks>
         public double? DischargeCurrent_A { get; init; }
+
+        /// <summary>The <c>DischargingSchedule</c>'s bound: <see cref="DischargeCurrent_A"/> at the 400 V
+        /// this station announces as <c>EVSEPresentVoltage</c>.</summary>
+        protected override double? ScheduledDischargeLimitW
+            => DischargeCurrent_A is { } amps ? amps * 400d : null;
+
+        /// <summary>
+        /// How much of a Scheduled discharge of <paramref name="askedAmps"/> this station serves, as a
+        /// magnitude: none unless the session is bidirectional and the schedule offered a discharge, and
+        /// then no more than <see cref="DischargeCurrent_A"/>, the current allowed now, and the vehicle's own
+        /// <c>EVMaximumDischargeCurrent</c>, taken by its size like every discharge limit here.
+        /// </summary>
+        private double ScheduledDischargeAmps(Dc20.CLReqControlModeType mode, double askedAmps)
+        {
+
+            if (mode is not Dc20.BPT_Scheduled_DC_CLReqControlModeType bpt ||
+                !DischargingScheduleOffered || DischargeCurrent_A is not { } offered)
+                return 0;
+
+            var amps = Math.Min(askedAmps, Math.Min(offered, AllowedCurrent_A));
+
+            return bpt.EVMaximumDischargeCurrent is { } vehicleLimit
+                       ? Math.Min(amps, Math.Abs((double) Dc20Rational.ToDecimal(vehicleLimit)))
+                       : amps;
+
+        }
 
         /// <summary>The most current this station can deliver at all, in amperes - what a limit is below.</summary>
         public double MaximumCurrent_A
@@ -244,11 +273,18 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
             // sends it so, while Josev's and eVDriveFlow's cars send it positive.
             var bptDynamic  = req.CLReqControlMode as Dc20.BPT_Dynamic_DC_CLReqControlModeType;
             var discharging = DischargeCurrent_A is not null && bptDynamic is not null;
+            // A negative setpoint in Scheduled mode is the vehicle discharging. It is served only inside
+            // the DischargingSchedule this station offered, and held to the vehicle's own discharge limit
+            // as the Dynamic arm is. Outside an offer it is served as zero: until 2026-11-28 it was served
+            // as asked, so any Scheduled request with a negative EVTargetCurrent discharged the vehicle,
+            // BPT or not, at a station that had agreed to nothing.
+            var givingBack  = wantedAmps < 0;
             var servedAmps  = terminate   ? 0d
                             : discharging ? -Math.Min(Math.Min(DischargeCurrent_A!.Value, AllowedCurrent_A),
                                                       Math.Abs((double) Dc20Rational.ToDecimal(bptDynamic!.EVMaximumDischargeCurrent)))
+                            : givingBack  ? -ScheduledDischargeAmps(req.CLReqControlMode, -wantedAmps)
                                           : Math.Min(wantedAmps, AllowedCurrent_A);
-            var limited     = !terminate && !discharging && servedAmps < wantedAmps;
+            var limited     = !terminate && !discharging && Math.Abs(servedAmps) < Math.Abs(wantedAmps);
             Deliver(400d * servedAmps);   // the EVSEPresentVoltage x EVSEPresentCurrent announced below
 
             var res = new Dc20.DC_ChargeLoopRes(SessionCtx.ToDcHeader(), Dc20.ResponseCode.OK,

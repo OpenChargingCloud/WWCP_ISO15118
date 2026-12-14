@@ -4,6 +4,7 @@
     <AssemblyName>cloud.charging.open.protocols.ISO15118.SDP</AssemblyName>
     <Description>SECC Discovery Protocol (SDP) per ISO 15118-2 and ISO 15118-20: messages, server, client, and pentest hooks.</Description>
     <TargetFramework>net11.0</TargetFramework>
+    <Features>$(Features);runtime-async=on</Features>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>

@@ -47,9 +47,10 @@ namespace cloud.charging.open.protocols.ISO15118.Transport
         SslStream,
 
         /// <summary>
-        /// The managed BouncyCastle stack (<c>Transport/BouncyCastle/</c>) — TLS 1.3 and ISO 15118-20's
-        /// cipher suites by construction, secp521r1/Ed448 certificates, and no OS trust store anywhere
-        /// in the path, so a test-PKI chain is presented and judged on its own merits.
+        /// The managed BouncyCastle stack (<c>Transport/BouncyCastle/</c>) — ISO 15118-20's TLS 1.3 with its
+        /// cipher suites, or ISO 15118-2's TLS 1.2 with its own where that is the only version asked for;
+        /// secp521r1/Ed448 certificates, and no OS trust store anywhere in the path, so a test-PKI chain is
+        /// presented and judged on its own merits.
         /// <para>
         /// It signs in managed code, so it needs the leaf's private key in process: import PKCS#12 with
         /// <c>X509KeyStorageFlags.Exportable</c>. A non-exportable key, or an RSA/Ed448

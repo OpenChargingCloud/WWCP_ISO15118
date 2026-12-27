@@ -152,9 +152,11 @@ namespace cloud.charging.open.protocols.ISO15118.EVCC
         /// the same offer went out over TLS 1.2 against a real station on 2026-08-06.
         /// </para>
         /// <para>
-        /// The BouncyCastle backend is TLS 1.3 by construction on both sides (<c>BcV2GTls.Tls13Only</c>) and
-        /// hands back a stream <see cref="Iso20Transport.Of"/> deliberately does not guess about, so that
-        /// case is named here rather than sniffed.
+        /// The BouncyCastle backend hands back a stream <see cref="Iso20Transport.Of"/> deliberately does not
+        /// guess about, so that case is named here rather than sniffed. It is TLS 1.3 because of how this
+        /// program sets it up, not because of the backend: <see cref="EvccPki"/> never sets
+        /// <c>BcTlsOptions.Iso2Profile</c>, which would make it TLS 1.2. Whoever adds that here has to change
+        /// the answer below with it.
         /// </para>
         /// </remarks>
         private static TransportSecurity TransportOf(EvccOptions args, Stream stream)

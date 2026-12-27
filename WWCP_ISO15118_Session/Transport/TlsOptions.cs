@@ -105,8 +105,9 @@ namespace cloud.charging.open.protocols.ISO15118.Transport
         /// Windows/Schannel (suites are configured system-wide there). Where it cannot be applied the transport
         /// leaves the suites unpinned rather than throwing — see
         /// <see cref="TlsPlatform.SupportsCipherSuitePinning"/>. That is a property of <i>this</i> backend:
-        /// <see cref="TlsBackend.BouncyCastle"/> pins the -20 pair by construction on every platform, Windows
-        /// included, so a session that must <i>demonstrate</i> the suite profile asks for that backend.
+        /// <see cref="TlsBackend.BouncyCastle"/> pins the pair that belongs to the version — -20's on TLS 1.3,
+        /// -2's on TLS 1.2 — on every platform, Windows included, so a session that must <i>demonstrate</i>
+        /// the suite profile asks for that backend.
         /// </para></summary>
         public IReadOnlyList<TlsCipherSuite>? CipherSuites { get; init; }
 

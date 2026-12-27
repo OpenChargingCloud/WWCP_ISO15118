@@ -97,9 +97,16 @@ namespace cloud.charging.open.protocols.ISO15118.Sap
         /// authenticated <see cref="SslStream"/>, and a bare <see cref="NetworkStream"/>. Everything else —
         /// including the BouncyCastle backend's stream and every in-process test double — comes back
         /// <see cref="TransportSecurity.Unknown"/>, because guessing from a type is how a wrong answer would
-        /// get made here. The BouncyCastle path is TLS 1.3 by construction on both sides
-        /// (<c>BcV2GTls.Tls13Only</c>, the only value <c>GetProtocolVersions()</c> returns), so a caller on
-        /// that path should pass <see cref="TransportSecurity.Tls13"/> rather than ask this.
+        /// get made here.
+        /// <para>
+        /// A caller on the BouncyCastle path has to say it itself, and can: that backend speaks exactly one
+        /// version per connection, settled by its options before the handshake. It is
+        /// <see cref="TransportSecurity.Tls12OrLower"/> where they ask for ISO 15118-2's profile
+        /// (<c>BcTlsOptions.Iso2Profile</c>, which is what <c>TlsOptions.EnabledSslProtocols</c> of
+        /// <see cref="SslProtocols.Tls12"/> alone becomes), and <see cref="TransportSecurity.Tls13"/>
+        /// otherwise. Do not pass <see cref="TransportSecurity.Tls13"/> merely because the backend is
+        /// BouncyCastle: that would wave <c>-20</c> through on TLS 1.2.
+        /// </para>
         /// </remarks>
         public static TransportSecurity Of(Stream stream)
 

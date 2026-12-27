@@ -80,9 +80,22 @@ namespace cloud.charging.open.protocols.ISO15118.Transport.BouncyCastle
                                     _options.Iso2Profile);
 
         public override CertificateRequest GetCertificateRequest()
-            => _options.RequireClientCertificate
-                   ? new CertificateRequest(TlsUtilities.EmptyBytes, BcV2GTls.AcceptedClientSignatureAlgorithms(_options), null, null)
-                   : null!;
+        {
+
+            if (!_options.RequireClientCertificate)
+                return null!;
+
+            var signatureAlgorithms = BcV2GTls.AcceptedClientSignatureAlgorithms(_options);
+
+            // As with the certificate list in BcV2GTls.BuildSigner, the two versions carry this in different
+            // structures and the wrong one is an internal_error: TLS 1.3 wants an (empty)
+            // certificate_request_context, TLS 1.2 the certificate types. ecdsa_sign covers every scheme
+            // this backend signs with, Ed448 included (RFC 8422 §5.5).
+            return _options.Iso2Profile
+                       ? new CertificateRequest([ClientCertificateType.ecdsa_sign], signatureAlgorithms, null)
+                       : new CertificateRequest(TlsUtilities.EmptyBytes, signatureAlgorithms, null, null);
+
+        }
 
         /// <summary>
         /// The vehicle's leaf certificate (DER) from the handshake, for the `-20` session binding.
@@ -91,6 +104,12 @@ namespace cloud.charging.open.protocols.ISO15118.Transport.BouncyCastle
         internal byte[]? PeerLeafCertificate { get; private set; }
 
         public override void NotifyClientCertificate(Certificate clientCertificate)
-            => PeerLeafCertificate = BcV2GTls.ValidatePeer(clientCertificate, _options.ValidatePeerLeaf, AlertDescription.certificate_required, _options.ValidatePeerChain);
+            => PeerLeafCertificate = BcV2GTls.ValidatePeer(clientCertificate,
+                                                           _options.ValidatePeerLeaf,
+                                                           // certificate_required is new in TLS 1.3; before it, RFC 5246 §7.4.6 has handshake_failure.
+                                                           _options.Iso2Profile
+                                                               ? AlertDescription.handshake_failure
+                                                               : AlertDescription.certificate_required,
+                                                           _options.ValidatePeerChain);
     }
 }

@@ -55,7 +55,7 @@ namespace cloud.charging.open.protocols.ISO15118.Transport.BouncyCastle
         public bool RequireClientCertificate { get; init; }
 
         /// <summary>SECC side only: the signature schemes the server will accept for the EVCC's <i>client</i>
-        /// certificate, i.e. what goes into the TLS 1.3 <c>CertificateRequest</c>. Null (default): ISO 15118-20's
+        /// certificate, i.e. what goes into the <c>CertificateRequest</c>. Null (default): ISO 15118-20's
         /// strict pair (<c>ecdsa_secp521r1_sha512</c>, <c>ed448</c>).
         /// <para>
         /// Setting this <b>deviates from the -20 TLS profile</b> and exists for the macOS TLS 1.3 fallback

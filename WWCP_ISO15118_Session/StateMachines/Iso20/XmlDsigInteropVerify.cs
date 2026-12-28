@@ -23,7 +23,7 @@ using X = cloud.charging.open.protocols.ISO15118_20.XMLDSig.Generated;
 namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
 {
     /// <summary>
-    /// Interop-only verification of an ISO 15118-20 <c>SignedInfo</c> signature that was produced over the
+    /// Verification of an ISO 15118-20 <c>SignedInfo</c> signature that was produced over the
     /// <b>standalone <c>xmldsig-core-schema.xsd</c> grammar</b> rather than the combined
     /// <c>V2G_CI_CommonMessages</c> fragment grammar our production codec (and cbV2G, our reference) uses.
     /// <para>
@@ -32,11 +32,10 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
     /// xmldsig-core-schema.xsd alone), which gives the EXI <i>Fragment</i> top-level element event code one fewer
     /// bit and shifts the whole bitstream, yielding a 209-byte form vs our/cbV2G 210-byte one. Our own generator
     /// reproduces those exact bytes from the same schema (see the <c>WWCP_ISO15118_XMLDSig</c> project and
-    /// <c>XmlDsigStandaloneGrammarReproducesJosev</c>), so we can <b>verify</b> such signatures — and, for the
-    /// EVCC-side interop path, <b>sign</b> in the same form (see <see cref="XmlDsigInteropSign"/>): a Josev SECC
-    /// re-encodes a received SignedInfo with its own standalone grammar before checking the ECDSA signature, so
-    /// only this form verifies over there. Our production/default signing (<c>V2GSignature</c>) stays
-    /// cbV2G-byte-exact per the project ground rule.
+    /// <c>XmlDsigStandaloneGrammarReproducesJosev</c>), so we can <b>verify</b> such signatures and
+    /// <b>sign</b> in the same form (see <see cref="XmlDsigInteropSign"/>). It is the form [V2G20-1449] asks for,
+    /// and since 2026-12-28 the only one our -20 EVCC and SECC sign with. <c>V2GSignature</c>, which signs over
+    /// the combined grammar, remains for verifying what peers and older versions of ours sign that way.
     /// </para>
     /// See <c>ISO15118ConformanceTests/docs/interop-runs/2026-07-21-iso20-dc-pnc-tls/notes.md</c>.
     /// </summary>

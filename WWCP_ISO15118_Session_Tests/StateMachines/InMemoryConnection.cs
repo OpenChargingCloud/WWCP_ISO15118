@@ -30,6 +30,9 @@ internal sealed class InMemoryStream(Channel<Byte[]> Incoming, Channel<Byte[]> O
     private Byte[] pending = [];
     private Int32  offset;
 
+    /// <summary>What this end has written, one entry for each frame.</summary>
+    public List<Byte[]> Written { get; } = [];
+
     public static (Stream A, Stream B) Pair()
     {
         var ab = Channel.CreateUnbounded<Byte[]>();
@@ -69,7 +72,7 @@ internal sealed class InMemoryStream(Channel<Byte[]> Incoming, Channel<Byte[]> O
 
     public override ValueTask WriteAsync(ReadOnlyMemory<Byte> Buffer, CancellationToken CancellationToken = default)
     {
-        Outgoing.Writer.TryWrite(Buffer.ToArray());
+        Send(Buffer.ToArray());
         return ValueTask.CompletedTask;
     }
 
@@ -77,7 +80,13 @@ internal sealed class InMemoryStream(Channel<Byte[]> Incoming, Channel<Byte[]> O
         => WriteAsync(Buffer.AsMemory(Offset, Count), CancellationToken).AsTask();
 
     public override void Write(Byte[] Buffer, Int32 Offset, Int32 Count)
-        => Outgoing.Writer.TryWrite(Buffer.AsSpan(Offset, Count).ToArray());
+        => Send(Buffer.AsSpan(Offset, Count).ToArray());
+
+    private void Send(Byte[] Bytes)
+    {
+        Written.Add(Bytes);
+        Outgoing.Writer.TryWrite(Bytes);
+    }
 
     public override void Flush() { }
     public override Task FlushAsync(CancellationToken CancellationToken) => Task.CompletedTask;

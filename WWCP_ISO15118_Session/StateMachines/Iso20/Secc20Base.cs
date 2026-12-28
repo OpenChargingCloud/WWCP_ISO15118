@@ -1712,19 +1712,17 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
 
         /// <summary>Signs the AbsolutePriceSchedule into the response header (one reference over the
         /// schedule's EXI fragment, ECDSA-P521/SHA-512 — the -20 mandatory suite; fachlich the eMSP's
-        /// signature, here the configured tariff key). Transforms=[EXI C14N] is included because Josev's
-        /// pydantic Reference model requires it to even parse the message. NOTE the honest validation
-        /// limit: no external implementation verifies -20 price-schedule signatures — only our own EVCC
-        /// (loopback/CI) checks this.</summary>
+        /// signature, here the configured tariff key). The SignedInfo is encoded with the schema of XMLDSig
+        /// alone, as [V2G20-1449] has it; until 2026-12-28 it was with that of the message set. NOTE the
+        /// honest validation limit: no external implementation verifies -20 price-schedule signatures —
+        /// only our own EVCC (loopback/CI) checks this.</summary>
         private SignatureType SignPriceSchedule(AbsolutePriceScheduleType priceSchedule)
         {
             var buf = new byte[4096];
             if (!CommonMessagesCodec.EncodeFragment_AbsolutePriceSchedule(priceSchedule, buf, out int n))
                 throw new InvalidOperationException("AbsolutePriceSchedule fragment encode failed.");
 
-            var signedInfo = V2GSignature.BuildSignedInfo(priceSchedule.Id!,
-                V2GSignature.Digest(buf.AsSpan(0, n)), includeExiTransform: true);
-            return V2GSignature.BuildSignature(signedInfo, V2GSignature.Sign(signedInfo, TariffSignKey!));
+            return XmlDsigInteropSign.Sign(priceSchedule.Id!, buf.AsSpan(0, n), TariffSignKey!, XmlDsigSuite.Iso20);
         }
 
         /// <summary>
@@ -1735,7 +1733,8 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
         /// fresh P-521 contract + CPS certs, the contract private scalar ECDH/AES-GCM-wrapped for the EV's OEM
         /// key (<see cref="ContractProvisioning"/>; a P-256 OEM cert — Josev's — cannot join the secp521r1
         /// ECDH, so the blob is then well-formed but undecryptable and <c>EncryptedForOem</c> is false), and
-        /// the <c>SignedInstallationData</c> signed with the CPS leaf via <c>V2GSignature</c>.
+        /// the <c>SignedInstallationData</c> signed with the CPS leaf, over the encoding [V2G20-1449] asks
+        /// for (see <see cref="XmlDsigInteropSign"/>).
         /// </summary>
         private CertificateInstallationRes CertInstallation(CertificateInstallationReq req)
         {
@@ -1818,12 +1817,10 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
             var dataBuf = new byte[8192];
             if (!CommonMessagesCodec.EncodeFragment_SignedInstallationData(installData, dataBuf, out int dataLen))
                 throw new InvalidOperationException("SignedInstallationData fragment encode failed.");
-            // includeExiTransform: Josev's pydantic Reference model treats the (schema-optional) Transforms
-            // as mandatory — without it, its EVCC rejects the whole res with a V2GMessageValidationError
+            // The Reference carries the (schema-optional) Transforms: Josev's pydantic model treats them as
+            // mandatory — without them, its EVCC rejects the whole res with a V2GMessageValidationError
             // before even reaching its own (unimplemented) cert-install handling. Found live 2026-07-22.
-            var signedInfo = V2GSignature.BuildSignedInfo("sid1", V2GSignature.Digest(dataBuf.AsSpan(0, dataLen)),
-                                                          includeExiTransform: true);
-            var resSignature = V2GSignature.BuildSignature(signedInfo, V2GSignature.Sign(signedInfo, cpsKey));
+            var resSignature = XmlDsigInteropSign.Sign("sid1", dataBuf.AsSpan(0, dataLen), cpsKey, XmlDsigSuite.Iso20);
 
             CertInstall = new CertInstallResult(digestOk, signatureOk, grammar, oemSubject, encryptedForOem, oemChain);
 

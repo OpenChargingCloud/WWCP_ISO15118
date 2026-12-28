@@ -43,12 +43,9 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
     /// station that does not sign.
     /// </para>
     /// <para>
-    /// <b>One reference, and no dual grammar.</b> Unlike the -2 tariff check — and unlike this repository's
-    /// own -20 <i>SECC</i>, which tries both grammars when verifying a PnC signature — this path attempts
-    /// ISO's grammar alone. That is deliberate rather than forgotten: the counterparty that signs under
-    /// Josev's standalone grammar does not sign price schedules at all (its SECC never emits one), so a
-    /// second attempt here would be code no counterparty exercises. It is written down because the
-    /// asymmetry is otherwise the kind of thing that reads as an oversight.
+    /// <b>One reference, and both grammars.</b> The SignedInfo is to be encoded with the schema of XMLDSig
+    /// alone ([V2G20-1449]), and our SECC does that. Until 2026-12-28 it used the grammar of the message
+    /// set, and this check knew nothing else. That form is still accepted, for stations that are older.
     /// </para>
     /// </remarks>
     public static class Iso20PriceScheduleCheck
@@ -94,7 +91,9 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
                         && V2GSignature.VerifyReference(reference, buf.AsSpan(0, n));
 
             var signatureOk = verifyKey is not null
-                           && V2GSignature.Verify(sig.SignedInfo, sig.SignatureValue.Value, verifyKey);
+                           && (XmlDsigInteropVerify.VerifyStandaloneXmldsig(sig.SignedInfo, sig.SignatureValue.Value,
+                                                                            verifyKey, HashAlgorithmName.SHA512)
+                               || V2GSignature.Verify(sig.SignedInfo, sig.SignatureValue.Value, verifyKey));
 
             return new Iso20TariffResult(true, digestOk, signatureOk);
 

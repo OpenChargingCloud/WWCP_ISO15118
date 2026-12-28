@@ -61,11 +61,12 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
     /// applies to a price schedule.
     /// </para>
     /// <para>
-    /// <b>Both grammars.</b> The SignedInfo may have been encoded with the grammar of the message set, as
-    /// our SECC does it, or with that of XMLDSig standing alone. Until 2026-12-28 only the first was
+    /// <b>Both grammars.</b> The SignedInfo may have been encoded with the grammar of the message set, or
+    /// with that of XMLDSig standing alone. Until 2026-12-28 our SECC signed with the first, and only that was
     /// accepted here, on the ground that nobody signs a -20 contract the other way. But the second is what
     /// [V2G20-1449] asks for, and what the one provisioning service we have a real response from does in
     /// -2: a car that accepts nothing else would refuse every contract that is signed as the standard says.
+    /// Our SECC signs that way now, and the first is accepted for the sake of older ones.
     /// </para>
     /// </remarks>
     public static class Iso20ContractCheck

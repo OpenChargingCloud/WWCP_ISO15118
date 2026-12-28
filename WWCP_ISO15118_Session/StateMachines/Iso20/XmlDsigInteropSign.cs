@@ -43,7 +43,8 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
     }
 
     /// <summary>
-    /// EVCC-side header signing for ISO 15118-20 Plug &amp; Charge and contract provisioning.
+    /// Header signing for ISO 15118-20: what the EVCC signs for Plug &amp; Charge and contract provisioning,
+    /// and what the SECC signs, its price schedules and the contracts it hands out.
     /// </summary>
     /// <remarks>
     /// <para>

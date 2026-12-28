@@ -15,10 +15,12 @@
  * limitations under the License.
  */
 
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 
+using cloud.charging.open.protocols.ISO15118.EXI.Dispatch;
 using cloud.charging.open.protocols.ISO15118.StateMachines.Iso20;
 using cloud.charging.open.protocols.ISO15118.Tests.StateMachines;
 using cloud.charging.open.protocols.ISO15118.Timing;
@@ -198,6 +200,140 @@ namespace cloud.charging.open.protocols.ISO15118.Session.Tests.StateMachines
                             Is.EqualTo(publicKey.ExportParameters(false).Q.X));
             });
 
+            // The car would take either encoding, so what the station signed has to be looked at itself.
+            var response           = SentBy<CertificateInstallationRes>(stationEnd).Single();
+            using var service      = X509CertificateLoader.LoadCertificate(response.CPSCertificateChain.Certificate);
+            using var serviceKey   = service.GetECDsaPublicKey()!;
+
+            AssertSignedAsTheStandardSays(response.Header.Signature, serviceKey);
+
+        }
+
+        /// <summary>
+        /// What a station sent, read off the wire. The handshake is left out: its payload type is that of
+        /// ISO 15118-2 as well, and only the phase of the session tells them apart.
+        /// </summary>
+        private static IEnumerable<T> SentBy<T>(Stream StationEnd)
+        {
+            foreach (var frame in ((InMemoryStream) StationEnd).Written)
+            {
+
+                if (BinaryPrimitives.ReadUInt16BigEndian(frame.AsSpan(2)) == V2GTPCodec.PayloadType_AppProtocol)
+                    continue;
+
+                Assert.That(V2GTPDispatcher.TryDecode(frame, out _, out var message, out var error),  Is.True, error);
+
+                if (message is T wanted)
+                    yield return wanted;
+
+            }
+        }
+
+        private static void AssertSignedAsTheStandardSays(SignatureType? Signature, ECDsa Key)
+        {
+
+            Assert.That(Signature,  Is.Not.Null);
+
+            Assert.Multiple(() => {
+                Assert.That(Signature!.SignedInfo.SignatureMethod.Algorithm,  Is.EqualTo(V2GSignature.EcdsaSha512));
+                Assert.That(XmlDsigInteropVerify.VerifyStandaloneXmldsig(Signature.SignedInfo, Signature.SignatureValue.Value,
+                                                                         Key, HashAlgorithmName.SHA512),
+                            Is.True,  "with the schema of XMLDSig alone");
+                Assert.That(V2GSignature.Verify(Signature.SignedInfo, Signature.SignatureValue.Value, Key),
+                            Is.False, "with the schema of the messages");
+            });
+
+        }
+
+        #endregion
+
+        #region The price schedule
+
+        /// <summary>
+        /// A station with a tariff key signs what it offers, and the car can tell whose offer it is.
+        /// </summary>
+        [TestCase(true)]
+        [TestCase(false)]
+        public async Task A_signed_price_schedule_is_accepted_only_from_who_signed_it(Boolean TheRightKey)
+        {
+
+            using var tariffKey    = ECDsa.Create(ECCurve.NamedCurves.nistP521);
+            using var anotherKey   = ECDsa.Create(ECCurve.NamedCurves.nistP521);
+
+            var (vehicleEnd, stationEnd) = InMemoryStream.Pair();
+            using var timeout      = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+
+            var station            = new Secc20Mcs(TimeSpan.FromSeconds(60), TimeProvider.System) { TariffSignKey = tariffKey };
+            var vehicle            = new Evcc20Mcs(vehicleEnd, TimeProvider.System, new NoDelay(), TimeSpan.FromSeconds(5)) {
+                                         ChargeLoopMsgTimeout  = TimeSpan.FromSeconds(5),
+                                         TariffVerifyKey       = TheRightKey ? tariffKey : anotherKey
+                                     };
+
+            var running            = station.RunAsync(stationEnd, timeout.Token);
+            await vehicle.RunAsync(timeout.Token);
+            vehicleEnd.Dispose();
+            await running;
+
+            Assert.That(vehicle.Tariff,  Is.EqualTo(new Iso20TariffResult(true, true, TheRightKey)));
+
+            AssertSignedAsTheStandardSays(
+                SentBy<ScheduleExchangeRes>(stationEnd).Last().Header.Signature,
+                tariffKey
+            );
+
+        }
+
+        /// <summary>
+        /// Stations of before 2026-12-28 signed with the schema of the messages.
+        /// </summary>
+        [Test]
+        public void A_price_schedule_an_older_station_signed_is_still_accepted()
+        {
+
+            using var tariffKey    = ECDsa.Create(ECCurve.NamedCurves.nistP521);
+            using var anotherKey   = ECDsa.Create(ECCurve.NamedCurves.nistP521);
+
+            var schedule           = new AbsolutePriceScheduleType(
+                                         Id:                          "price1",
+                                         TimeAnchor:                  0,
+                                         PriceScheduleID:             1,
+                                         PriceScheduleDescription:    null,
+                                         Currency:                    "EUR",
+                                         Language:                    "en",
+                                         PriceAlgorithm:              "urn:iso:std:iso:15118:-20:PriceAlgorithm:1-Power",
+                                         MinimumCost:                 null,
+                                         MaximumCost:                 null,
+                                         TaxRules:                    null,
+                                         PriceRuleStacks:             new PriceRuleStackListType([
+                                                                          new PriceRuleStackType(3600, [
+                                                                              new PriceRuleType(new RationalNumberType(-2, 25), null, null, null, null,
+                                                                                                new RationalNumberType(3, 0))
+                                                                          ])
+                                                                      ]),
+                                         OverstayRules:               null,
+                                         AdditionalSelectedServices:  null
+                                     );
+
+            var buffer             = new Byte[4096];
+            Assert.That(CommonMessagesCodec.EncodeFragment_AbsolutePriceSchedule(schedule, buffer, out var length),  Is.True);
+
+            var signedInfo         = V2GSignature.BuildSignedInfo("price1", V2GSignature.Digest(buffer.AsSpan(0, length)), includeExiTransform: true);
+            var signature          = V2GSignature.BuildSignature(signedInfo, V2GSignature.Sign(signedInfo, tariffKey));
+
+            var response           = new ScheduleExchangeRes(
+                                         new MessageHeaderType(SessionID: new Byte[8], TimeStamp: 1_700_000_000UL, Signature: signature),
+                                         ResponseCode.OK,
+                                         Processing.Finished,
+                                         GoToPause:                   false,
+                                         Dynamic_SEResControlMode:    new Dynamic_SEResControlModeType(null, null, null, schedule, null),
+                                         Scheduled_SEResControlMode:  null
+                                     );
+
+            Assert.Multiple(() => {
+                Assert.That(Iso20PriceScheduleCheck.Evaluate(response, signature, tariffKey),   Is.EqualTo(new Iso20TariffResult(true, true, true)));
+                Assert.That(Iso20PriceScheduleCheck.Evaluate(response, signature, anotherKey),  Is.EqualTo(new Iso20TariffResult(true, true, false)));
+            });
+
         }
 
         #endregion
@@ -205,8 +341,8 @@ namespace cloud.charging.open.protocols.ISO15118.Session.Tests.StateMachines
         #region The signature of the provisioning service
 
         /// <summary>
-        /// [V2G20-1449] has the SignedInfo encoded with the schema of XMLDSig alone. Our own station does it
-        /// with that of the message set. A car has to live with both, and with nothing else.
+        /// [V2G20-1449] has the SignedInfo encoded with the schema of XMLDSig alone. Our own station did it
+        /// with that of the message set for a while. A car has to live with both, and with nothing else.
         /// </summary>
         [Test]
         public void A_car_accepts_a_signature_in_either_grammar_and_no_forged_one()

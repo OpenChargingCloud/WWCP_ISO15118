@@ -47,8 +47,12 @@ namespace cloud.charging.open.protocols.ISO15118.EXI.SourceGenerator.Xsd
         /// </summary>
         public HashSet<(string Name, string Namespace)> AllElementDeclarations { get; } = new();
 
-        /// <summary>Maps an element declaration (name, namespace) to its <c>type</c> reference, so a
-        /// signable fragment element (which may be local, e.g. SalesTariff) can be tied to its record.</summary>
-        public Dictionary<(string Name, string Namespace), string> ElementTypeRefs { get; } = new();
+        /// <summary>Every type an element name is declared with anywhere in the set, so a signable fragment
+        /// element (which may be local, e.g. SalesTariff) can be tied to its record. More than one means
+        /// that the name alone does not say what is in the element, which is all a fragment has.</summary>
+        public Dictionary<(string Name, string Namespace), HashSet<string>> ElementTypes { get; } = new();
+
+        /// <summary>Every attribute declaration of the collected set, as (localName, namespace) pairs.</summary>
+        public HashSet<(string Name, string Namespace)> AllAttributeDeclarations { get; } = new();
     }
 }

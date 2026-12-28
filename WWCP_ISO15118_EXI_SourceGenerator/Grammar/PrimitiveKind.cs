@@ -43,6 +43,9 @@ namespace cloud.charging.open.protocols.ISO15118.EXI.SourceGenerator.Grammar
         UInt32,
         UInt64,
 
+        /// <summary>xs:integer — which has no largest value.</summary>
+        Integer,
+
         String,
 
         /// <summary>xs:hexBinary / xs:base64Binary — an octet sequence.</summary>

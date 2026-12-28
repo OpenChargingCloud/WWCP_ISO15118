@@ -69,6 +69,34 @@ namespace cloud.charging.open.protocols.ISO15118.Session.Tests.StateMachines
 
         }
 
+        /// <summary>
+        /// What the round trip above cannot say: whether anybody else would get the key out. This one was
+        /// wrapped with Python's <c>cryptography</c> 51.0.1, following [V2G2-818]. The contract key begins
+        /// with a zero byte, as one in 256 does.
+        /// </summary>
+        [Test]
+        public void A_key_somebody_else_wrapped_comes_out_as_well()
+        {
+
+            const String vehicleKey   = "379be483f08e9e435ce1a0685f2d8362988220fa0d63c7f8d765a478a0c13887";
+            const String contractKey  = "0071101637b08264db5102fce89d9090b2233bb57c56226b2813e7f18195ad75";
+            const String dhPublicKey  = "04ad0fb52e88bdea3b2963bd3bf890028ec26fa16ae14e3d17adb74ab2baa499211693ea77f0b5930bbf314a677b10ae34e1" +
+                                        "22da48f5f23f327404260343001912";
+            const String encryptedKey = "a56871c7ca68e390c036ae43ef52c7ca781976688d9efc626c54a686c80c6175c0cda0a5b9923f5b866511878ab62479";
+
+            using var receiver  = ECDiffieHellman.Create(new ECParameters {
+                                      Curve = ECCurve.NamedCurves.nistP256,
+                                      D     = Convert.FromHexString(vehicleKey)
+                                  });
+
+            using var recovered = ContractProvisioning.RecoverContractKey(receiver,
+                                                                          Convert.FromHexString(dhPublicKey),
+                                                                          Convert.FromHexString(encryptedKey));
+
+            Assert.That(Convert.ToHexStringLower(recovered.ExportParameters(true).D!), Is.EqualTo(contractKey));
+
+        }
+
         [Test]
         public void A_key_unwrapped_with_the_wrong_certificate_is_detected_rather_than_used()
         {

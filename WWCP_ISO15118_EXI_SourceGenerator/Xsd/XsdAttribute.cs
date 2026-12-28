@@ -18,5 +18,6 @@
 namespace cloud.charging.open.protocols.ISO15118.EXI.SourceGenerator.Xsd
 {
     /// <summary>An <c>&lt;xs:attribute name="..." type="..." use="..."/&gt;</c> on a complex type.</summary>
-    internal sealed record XsdAttribute(string Name, string TypeRef, bool Required);
+    internal sealed record XsdAttribute(string Name, string TypeRef, bool Required,
+                                       string Namespace = "");
 }

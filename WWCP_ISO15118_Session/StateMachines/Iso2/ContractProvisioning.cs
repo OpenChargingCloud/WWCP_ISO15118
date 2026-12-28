@@ -41,17 +41,16 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
     /// <b>Differences from the -20 transport</b> (<see cref="Iso20.ContractProvisioning"/>), none of them
     /// cosmetic: a different curve (secp256r1 against secp521r1), a different cipher mode (CBC against
     /// GCM, so this one is <em>unauthenticated</em> — a wrong key yields 32 bytes of nonsense rather than a
-    /// thrown tag check), a different KDF, and half the key length. The two share no code, and trying to
-    /// make them would only hide that.
+    /// thrown tag check), another hash in the KDF, and half the key length. The two share no code, and
+    /// trying to make them would only hide that.
     /// </para>
     /// <para>
-    /// <b>Honesty note:</b> as with the -20 transport, these *crypto payload* octets are self-consistent
-    /// only — they round-trip against our own EVCC and nothing else. The KDF below is the ANSI X9.63 form
-    /// the standard names (counter <em>after</em> Z, which is where it differs from the ConcatKDF -20
-    /// uses), with empty SharedInfo. No capture in this repository contains a real
-    /// CertificateInstallationRes to diff against, so a first interop run against a foreign stack should
-    /// expect the SharedInfo to be the thing that needs settling. The wire *messages* around the payload
-    /// stay byte-exact per the usual oracles.
+    /// <b>The KDF was another one until 2026-12-28</b>: ANSI X9.63 with the counter after Z and nothing
+    /// after that. It round-tripped, because both ends were ours. [V2G2-818] asks for the concatenation
+    /// KDF of NIST SP 800-56A with the counter in front and three octets of other info behind, which is
+    /// also what RISE-V2G and Josev do, so no other stack could have unwrapped a contract key of ours and
+    /// a car would have found out one session later. <c>Iso2ContractProvisioningTests</c> now unwraps a
+    /// key that was wrapped with other software.
     /// </para>
     /// </summary>
     public static class ContractProvisioning
@@ -162,16 +161,11 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
             }
         }
 
-        /// <summary>ANSI X9.63 KDF with SHA-256 and empty SharedInfo: <c>SHA-256(Z ‖ counter=1)</c>,
-        /// truncated to the 16-byte AES-128 key. The counter goes <b>after</b> Z here, which is the one
-        /// place this differs from the ConcatKDF the -20 transport uses.</summary>
+        /// <summary>The concatenation KDF of NIST SP 800-56A with SHA-256: <c>SHA-256(counter=1 ‖ Z ‖ 01 55
+        /// 56)</c>, truncated to the 16-byte AES-128 key. The three octets at the end are the algorithm
+        /// identifier and one letter for each party, U and V ([V2G2-818]).</summary>
         private static Byte[] DeriveKey(Byte[] z)
-        {
-            var input = new Byte[z.Length + 4];
-            z.CopyTo(input, 0);
-            input[z.Length + 3] = 1;
-            return SHA256.HashData(input)[..KeyBytes];
-        }
+            => SHA256.HashData([ 0, 0, 0, 1, .. z, 0x01, 0x55, 0x56 ])[..KeyBytes];
 
         private static Byte[] FixedWidthScalar(ECDsa key)
         {

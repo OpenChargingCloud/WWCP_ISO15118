@@ -16,8 +16,10 @@
  */
 
 using System.Collections.Immutable;
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
 using cloud.charging.open.protocols.ISO15118.EXI.SourceGenerator;
 
@@ -46,6 +48,11 @@ namespace cloud.charging.open.protocols.ISO15118.EXI.Tests.Infrastructure
 
         /// <param name="files">(fileName ending in .xsd, xsd content) pairs — one schema set.</param>
         public static Result Run(params (string name, string xsd)[] files)
+            => Run(System.Array.Empty<string>(), files);
+
+        /// <param name="fragmentElements">What a project would name in <c>ExiFragmentElements</c>.</param>
+        /// <param name="files">(fileName ending in .xsd, xsd content) pairs — one schema set.</param>
+        public static Result Run(string[] fragmentElements, params (string name, string xsd)[] files)
         {
             var compilation = CSharpCompilation.Create(
                 "GrammarTestAsm",
@@ -59,7 +66,8 @@ namespace cloud.charging.open.protocols.ISO15118.EXI.Tests.Infrastructure
 
             GeneratorDriver driver = CSharpGeneratorDriver
                 .Create(new ExiCodecGenerator().AsSourceGenerator())
-                .AddAdditionalTexts(additional);
+                .AddAdditionalTexts(additional)
+                .WithUpdatedAnalyzerConfigOptions(new BuildProperties(fragmentElements));
 
             driver = driver.RunGenerators(compilation);
             var runResult = driver.GetRunResult();
@@ -67,6 +75,26 @@ namespace cloud.charging.open.protocols.ISO15118.EXI.Tests.Infrastructure
             var perGenerator = runResult.Results.Single();
             var sources = runResult.GeneratedTrees.Select(t => t.ToString()).ToImmutableArray();
             return new Result(perGenerator.Diagnostics, string.Concat(sources), sources);
+        }
+
+        private sealed class BuildProperties(string[] fragmentElements) : AnalyzerConfigOptionsProvider
+        {
+
+            private sealed class Options(string? fragments) : AnalyzerConfigOptions
+            {
+                public override bool TryGetValue(string key, [NotNullWhen(true)] out string? value)
+                {
+                    value = key == "build_property.ExiFragmentElements" ? fragments : null;
+                    return value is not null;
+                }
+            }
+
+            public override AnalyzerConfigOptions GlobalOptions { get; }
+                = new Options(fragmentElements.Length == 0 ? null : string.Join(" ", fragmentElements));
+
+            public override AnalyzerConfigOptions GetOptions(SyntaxTree     tree)     => new Options(null);
+            public override AnalyzerConfigOptions GetOptions(AdditionalText textFile) => new Options(null);
+
         }
 
         /// <summary>

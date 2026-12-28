@@ -230,9 +230,35 @@ namespace cloud.charging.open.protocols.ISO15118.EXI.SourceGenerator.Xsd
                 if (name is null) continue;
                 schema.AllElementDeclarations.Add((name, targetNs));
                 var type = (string?)el.Attribute("type");
-                if (type is not null)
-                    schema.ElementTypeRefs[(name, targetNs)] = ResolveTypeName(el, type);
+                if (!schema.ElementTypes.TryGetValue((name, targetNs), out var types))
+                    schema.ElementTypes[(name, targetNs)] = types = new HashSet<string>();
+
+                // A type without a name is like no other, so it counts as one of its own.
+                types.Add(type is not null
+                              ? ResolveTypeName(el, type)
+                              : $"(inline type {types.Count})");
             }
+
+            foreach (var attribute in root.Descendants(Xs + "attribute"))
+            {
+                if ((string?)attribute.Attribute("name") is { } name)
+                    schema.AllAttributeDeclarations.Add((name, NamespaceOfAttribute(attribute)));
+            }
+        }
+
+        /// <summary>The namespace an attribute is in: the schema's when it is global, or qualified by its
+        /// own <c>form</c> or the schema's <c>attributeFormDefault</c>; none otherwise.</summary>
+        private static string NamespaceOfAttribute(XElement attribute)
+        {
+
+            var root       = attribute.AncestorsAndSelf().Last();
+            var form       = (string?) attribute.Attribute("form") ?? (string?) root.Attribute("attributeFormDefault");
+            var isGlobal   = attribute.Parent == root;
+
+            return isGlobal || string.Equals(form, "qualified", StringComparison.Ordinal)
+                       ? (string?) root.Attribute("targetNamespace") ?? ""
+                       : "";
+
         }
 
         private static void ParseNamedSimpleType(XElement st, XsdSchema schema)
@@ -431,7 +457,8 @@ namespace cloud.charging.open.protocols.ISO15118.EXI.SourceGenerator.Xsd
             var attrs = container.Elements(Xs + "attribute").Select(a => new XsdAttribute(
                 Required(a, "name"),
                 ResolveTypeName(a, (string?)a.Attribute("type") ?? "xs:string"),
-                string.Equals((string?)a.Attribute("use"), "required", StringComparison.Ordinal))).ToList();
+                string.Equals((string?)a.Attribute("use"), "required", StringComparison.Ordinal),
+                NamespaceOfAttribute(a))).ToList();
             return attrs.Count == 0 ? null : attrs;
         }
 

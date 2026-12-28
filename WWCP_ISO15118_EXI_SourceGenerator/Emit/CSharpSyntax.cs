@@ -40,6 +40,7 @@ namespace cloud.charging.open.protocols.ISO15118.EXI.SourceGenerator.Emit
             PrimitiveKind.UInt16 => "ushort",
             PrimitiveKind.UInt32 => "uint",
             PrimitiveKind.UInt64 => "ulong",
+            PrimitiveKind.Integer => "System.Numerics.BigInteger",
             PrimitiveKind.String => "string",
             PrimitiveKind.Binary => "byte[]",
             _ => throw new NotSupportedException($"Unmapped primitive kind '{kind}'."),

@@ -16,6 +16,8 @@
  */
 
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
 
 using Org.BouncyCastle.Asn1.Sec;
 using Org.BouncyCastle.Math;
@@ -33,11 +35,17 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
     /// <c>DHPublicKey</c> = 133 B (uncompressed P-521 point <c>0x04‖X66‖Y66</c>),
     /// <c>SECP521_EncryptedPrivateKey</c> = 94 B (<c>IV12‖ciphertext66‖tag16</c>).
     /// <para>
-    /// <b>Honesty note:</b> the KDF here (a single-round ConcatKDF: <c>SHA-512(0x00000001‖Z)[0..32]</c>,
-    /// empty OtherInfo) is schema-valid and round-trips, but no external reference stack implements -20
-    /// provisioning to diff against (Josev raises <c>NotImplementedError</c> on both sides), so unlike the
-    /// message codecs these *crypto payload* octets are self-consistent only — flagged in
-    /// <c>EVSimulatorApp/docs/phase5-report.md</c>. The wire *messages* around them stay byte-exact per the usual oracles.
+    /// <b>Two things the wire does not show and both ends have to agree on.</b> The key derivation ends
+    /// with three octets of other info, <c>01 55 56</c>, as in ISO 15118-2 ([V2G20-2535]). And GCM
+    /// authenticates, besides the key, for whom it is and what it belongs to: the PCID the car asked with
+    /// and the subject key identifier of the contract certificate ([V2G20-2492]) — see
+    /// <see cref="AdditionalData"/>. Until 2026-12-28 neither was here, and nothing noticed, because both
+    /// ends were ours.
+    /// </para>
+    /// <para>
+    /// <b>Honesty note:</b> no other stack known to us implements -20 provisioning to diff against (Josev
+    /// raises <c>NotImplementedError</c> on both sides). What the tests compare with was calculated with
+    /// other software, but from the same reading of the standard.
     /// </para>
     /// </summary>
     public static class ContractProvisioning
@@ -49,8 +57,12 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
         /// <summary>Encrypts <paramref name="contractKey"/>'s raw private scalar for the holder of
         /// <paramref name="oemPublicKey"/> (a P-521 OEM-provisioning key): ephemeral ECDH → AES-256-GCM.
         /// Returns the wire fields of <c>SignedInstallationData</c>.</summary>
+        /// <param name="oemPublicKey">The key of the car's OEM provisioning certificate.</param>
+        /// <param name="contractKey">The contract's private key.</param>
+        /// <param name="pcid">The PCID of the car, which is the common name of its OEM provisioning certificate.</param>
+        /// <param name="contractCertificate">The contract certificate the key belongs to.</param>
         public static (byte[] DhPublicKey, byte[] EncryptedPrivateKey) EncryptContractKey(
-            ECDiffieHellmanPublicKey oemPublicKey, ECDsa contractKey)
+            ECDiffieHellmanPublicKey oemPublicKey, ECDsa contractKey, string pcid, X509Certificate2 contractCertificate)
         {
             using var ephemeral = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP521);
             var aesKey = DeriveKey(ephemeral.DeriveRawSecretAgreement(oemPublicKey));
@@ -60,15 +72,18 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
             var output = new byte[IvBytes + ScalarBytes + TagBytes];
             iv.CopyTo(output, 0);
             using (var gcm = new AesGcm(aesKey, TagBytes))
-                gcm.Encrypt(iv, scalar, output.AsSpan(IvBytes, ScalarBytes), output.AsSpan(IvBytes + ScalarBytes, TagBytes));
+                gcm.Encrypt(iv, scalar, output.AsSpan(IvBytes, ScalarBytes), output.AsSpan(IvBytes + ScalarBytes, TagBytes),
+                            AdditionalData(pcid, contractCertificate));
 
             return (UncompressedPoint(ephemeral), output);
         }
 
         /// <summary>The EV side: repeats the ECDH with its OEM-provisioning private key and the SECC's
         /// <paramref name="dhPublicKey"/>, unwraps the scalar, and reconstructs the contract private key.
-        /// Throws <see cref="CryptographicException"/> if the GCM tag does not authenticate.</summary>
-        public static ECDsa RecoverContractKey(ECDiffieHellman oemKey, byte[] dhPublicKey, byte[] encryptedPrivateKey)
+        /// Throws <see cref="CryptographicException"/> if the GCM tag does not authenticate — which is also
+        /// what happens when the key was meant for another car or belongs to another contract.</summary>
+        public static ECDsa RecoverContractKey(ECDiffieHellman oemKey, byte[] dhPublicKey, byte[] encryptedPrivateKey,
+                                               string pcid, X509Certificate2 contractCertificate)
         {
             if (dhPublicKey.Length != 1 + 2 * ScalarBytes || dhPublicKey[0] != 0x04)
                 throw new CryptographicException($"DHPublicKey: expected a {1 + 2 * ScalarBytes}-byte uncompressed P-521 point.");
@@ -91,7 +106,8 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
                 gcm.Decrypt(encryptedPrivateKey.AsSpan(0, IvBytes),
                             encryptedPrivateKey.AsSpan(IvBytes, ScalarBytes),
                             encryptedPrivateKey.AsSpan(IvBytes + ScalarBytes, TagBytes),
-                            scalar);
+                            scalar,
+                            AdditionalData(pcid, contractCertificate));
 
             // .NET cannot import an EC private key without its public point — derive Q = d·G via BouncyCastle.
             var domain = SecNamedCurves.GetByName("secp521r1");
@@ -109,15 +125,36 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
             return ecdsa;
         }
 
-        /// <summary>Single-round ConcatKDF (NIST SP 800-56A §5.8.1 with SHA-512, empty OtherInfo):
-        /// <c>SHA-512(counter=1 ‖ Z)</c>, truncated to the 32-byte AES-256 key.</summary>
-        private static byte[] DeriveKey(byte[] z)
+        /// <summary>What the GCM tag covers besides the key ([V2G20-2492]): the PCID in capital letters and
+        /// digits without separators, followed by the contract certificate's subject key identifier in
+        /// upper-case hex.</summary>
+        /// <remarks>The identifier is taken from the certificate, because that is the one thing both ends
+        /// have. [V2G20-1852] wants it to be method 2 of RFC 5280 §4.2.1.2, eight octets, and it is
+        /// calculated that way for a certificate without the extension.</remarks>
+        public static byte[] AdditionalData(string pcid, X509Certificate2 contractCertificate)
         {
-            var input = new byte[4 + z.Length];
-            input[3] = 1;
-            z.CopyTo(input, 4);
-            return SHA512.HashData(input)[..32];
+
+            var identifier = contractCertificate.Extensions.OfType<X509SubjectKeyIdentifierExtension>().FirstOrDefault()
+                          ?? new X509SubjectKeyIdentifierExtension(contractCertificate.PublicKey,
+                                                                   X509SubjectKeyIdentifierHashAlgorithm.ShortSha1,
+                                                                   critical: false);
+
+            return Encoding.ASCII.GetBytes(
+                       string.Concat(pcid.Where(char.IsAsciiLetterOrDigit)).ToUpperInvariant() +
+                       Convert.ToHexString(identifier.SubjectKeyIdentifierBytes.Span)
+                   );
+
         }
+
+        /// <summary>The PCID of a car: the common name of its OEM provisioning certificate.</summary>
+        public static string PcidOf(X509Certificate2 oemCertificate)
+            => oemCertificate.GetNameInfo(X509NameType.SimpleName, forIssuer: false);
+
+        /// <summary>The concatenation KDF of NIST SP 800-56A §5.8.1 with SHA-512: <c>SHA-512(counter=1 ‖ Z ‖
+        /// 01 55 56)</c>, truncated to the 32-byte AES-256 key. The other info is the algorithm identifier
+        /// and one letter for each party, U and V ([V2G20-2535]).</summary>
+        private static byte[] DeriveKey(byte[] z)
+            => SHA512.HashData([ 0, 0, 0, 1, .. z, 0x01, 0x55, 0x56 ])[..32];
 
         private static byte[] FixedWidthScalar(ECDsa key)
         {

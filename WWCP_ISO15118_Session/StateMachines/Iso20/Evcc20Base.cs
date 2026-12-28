@@ -1074,15 +1074,19 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
                     PrioritizedEMAIDs: null).TryEncode(dest, out int n) ? n : throw EncodeFailed(), ct,
                 SlowMsgTimeout);
 
-            // Verify the CPS signature over the SignedInstallationData fragment (our production form:
-            // combined grammar, P-521/SHA-512), then unwrap the contract key.
+            // Verify the CPS signature over the SignedInstallationData fragment (P-521/SHA-512), then
+            // unwrap the contract key.
             InstalledContractVerdict     = Iso20ContractCheck.Evaluate(res, res.Header.Signature);
             InstalledContractSignatureOk = InstalledContractVerdict.DigestOk && InstalledContractVerdict.SignatureOk;
 
             if (res.SignedInstallationData.SECP521_EncryptedPrivateKey is { } wrapped)
             {
+                using var oemCertificate      = X509CertificateLoader.LoadCertificate(oem.OemCertificate);
+                using var contractCertificate = X509CertificateLoader.LoadCertificate(
+                                                    res.SignedInstallationData.ContractCertificateChain.Certificate);
                 InstalledContractKey = ContractProvisioning.RecoverContractKey(
-                    oem.OemKeyAgreement, res.SignedInstallationData.DHPublicKey, wrapped);
+                    oem.OemKeyAgreement, res.SignedInstallationData.DHPublicKey, wrapped,
+                    ContractProvisioning.PcidOf(oemCertificate), contractCertificate);
                 InstalledContractCertificate = res.SignedInstallationData.ContractCertificateChain.Certificate;
 
                 InstalledContractSubCertificates =

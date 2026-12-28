@@ -57,8 +57,8 @@ namespace cloud.charging.open.protocols.ISO15118.EXI.Tests
         /// <para>
         /// JSON has no integers, only doubles, and every JavaScript consumer of this bridge rounds
         /// silently above <c>Number.MAX_SAFE_INTEGER</c>. ISO 15118 reaches past it:
-        /// <c>X509SerialNumber</c> is an <c>xs:long</c> and real certificate serials use the range,
-        /// while <c>TimeAnchor</c> and <c>TimeStamp</c> are <c>xs:unsignedLong</c>.
+        /// <c>TimeAnchor</c> and <c>TimeStamp</c> are <c>xs:unsignedLong</c>, and
+        /// <c>X509SerialNumber</c> is an <c>xs:integer</c>, which has no limit at all.
         /// </para>
         /// <para>
         /// The failure this prevents would appear only on a phone, only for some values, as a

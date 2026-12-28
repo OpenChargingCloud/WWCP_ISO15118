@@ -182,17 +182,84 @@ namespace cloud.charging.open.protocols.ISO15118.EXI.SourceGenerator.Grammar
                         : $"fragment element '{name}' is declared in {decls.Count} namespaces; disambiguation not supported.");
                 var key = decls[0];
                 int code = fragOrder.IndexOf(key);
-                if (!schema.ElementTypeRefs.TryGetValue(key, out var typeRef))
-                    throw new InvalidOperationException($"fragment element '{name}' has no named type (inline types are not supported).");
-                var local = StripPrefix(typeRef);
-                if (!complex.ContainsKey(local))
-                    throw new InvalidOperationException($"fragment element '{name}': type '{typeRef}' is not modelled.");
-                fragments.Add(new FragmentPlan(name, PascalCase(local), code));
+                if (!schema.ElementTypes.TryGetValue(key, out var types))
+                    throw new InvalidOperationException($"fragment element '{name}' has no type.");
+
+                // An element can be declared more than once and with other types. The one that can be
+                // signed is the complex one: a reference needs an Id to point at. Which one comes last
+                // in the schema says nothing.
+                var modelled = types.Select(StripPrefix).Where(complex.ContainsKey).ToList();
+                if (modelled.Count != 1)
+                    throw new InvalidOperationException(modelled.Count == 0
+                        ? $"fragment element '{name}': type '{string.Join("', '", types)}' is not modelled."
+                        : $"fragment element '{name}' is declared with {modelled.Count} complex types; disambiguation not supported.");
+
+                var local = modelled[0];
+                fragments.Add(new FragmentPlan(name, PascalCase(local), code,
+                                               RelaxedFragmentOf(key, complex[local], schema, fragOrder.Count)));
             }
 
             return new SchemaPlan(schema.TargetNamespace, globals, complex, enums,
                 opaqueTypes.Distinct().ToList(), docBits, fragBits, fragEnd, fragments,
                 particleGrammar);
+        }
+
+        /// <summary>
+        /// The Schema-informed Element Fragment Grammar (EXI 1.0 §8.5.3), for an element whose name is
+        /// declared with more than one type — or <c>null</c> when it has only the one and is encoded
+        /// with that type's own grammar.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// A fragment names its element and says nothing about where it stood, so with two declarations
+        /// to choose from nobody can tell which type is meant. EXI then uses a grammar that allows every
+        /// attribute and every element of the schema set, and an untyped value. In ISO 15118 this is
+        /// <c>eMAID</c> of part 2 and nothing else: two messages declare it as a plain string, and the
+        /// two that are signed as an <c>EMAIDType</c>.
+        /// </para>
+        /// <para>
+        /// Found with two CertificateInstallationRes of Hubject's provisioning service, both printed in
+        /// the OPCP specification: three of the four digests in their signatures were ours, the one over
+        /// the eMAID was not. With this grammar all four are.
+        /// </para>
+        /// </remarks>
+        private static RelaxedFragmentPlan? RelaxedFragmentOf((string Name, string Namespace)  Element,
+                                                              SequencePlan                     Content,
+                                                              XsdSchema                        Schema,
+                                                              int                              ElementCount)
+        {
+
+            if (!Schema.ElementTypes.TryGetValue(Element, out var types) || types.Count < 2)
+                return null;
+
+            if (Content.SimpleContent is not ValueEncoding.StringValue ||
+                Content.Attributes is null                             ||
+                Content.Attributes.Any(attribute => attribute.Value is not ValueEncoding.StringValue))
+            {
+                throw new InvalidOperationException(
+                    $"fragment element '{Element.Name}' is declared with {types.Count} types; only a string with string attributes is supported then.");
+            }
+
+            var attributes = Schema.AllAttributeDeclarations.
+                                 OrderBy(x => x.Name,      StringComparer.Ordinal).
+                                 ThenBy (x => x.Namespace, StringComparer.Ordinal).
+                                 ToList();
+
+            // AT(a) for each attribute, AT(*), SE(e) for each element, SE(*), EE, CH - and one more
+            // for what the schema does not declare, as everywhere in a non-strict grammar.
+            int start = attributes.Count + 1 + ElementCount + 3;
+
+            // The same after the value, by when no attribute can follow.
+            int content = ElementCount + 3;
+
+            return new RelaxedFragmentPlan(
+                       Content.Attributes.Select(attribute => attributes.IndexOf((attribute.XsdName, attribute.Namespace))).ToList(),
+                       ValueEventCode:   start - 1,
+                       StartBits:        BitsForChoices(start   + 1),
+                       EndEventCode:     ElementCount + 1,
+                       ContentBits:      BitsForChoices(content + 1)
+                   );
+
         }
 
         private static SequencePlan BuildSequence(
@@ -209,7 +276,7 @@ namespace cloud.charging.open.protocols.ISO15118.EXI.SourceGenerator.Grammar
                 foreach (var a in ct.Attributes.OrderBy(a => a.Name, StringComparer.Ordinal))
                 {
                     var (csType, val, _) = ResolveTypeRef(a.TypeRef, schema, enums, a.Name);
-                    list.Add(new AttrPlan(PascalCase(a.Name), csType, val, a.Required));
+                    list.Add(new AttrPlan(PascalCase(a.Name), csType, val, a.Required, a.Name, a.Namespace));
                 }
                 attrPlans = list;
             }
@@ -578,7 +645,9 @@ namespace cloud.charging.open.protocols.ISO15118.EXI.SourceGenerator.Grammar
                 "xs:short"         => (P(PrimitiveKind.Int16),  new ValueEncoding.SignedInt(), true),
                 "xs:int"           => (P(PrimitiveKind.Int32),    new ValueEncoding.SignedInt(), true),
                 "xs:long"          => (P(PrimitiveKind.Int64),   new ValueEncoding.SignedInt(), true),
-                "xs:integer"       => (P(PrimitiveKind.Int64),   new ValueEncoding.SignedInt(), true),
+                // Unbounded, and the one place ISO 15118 uses it needs that: a certificate's serial number
+                // has up to 20 octets. The bits are those of xs:long for every value a long can hold.
+                "xs:integer"       => (P(PrimitiveKind.Integer), new ValueEncoding.Integer(),   true),
                 "xs:boolean"       => (P(PrimitiveKind.Bool),   new ValueEncoding.NBitUnsigned(1, 0), true),
                 // hexBinary and base64Binary are identical on the wire (length + raw octets).
                 "xs:hexBinary"     => (P(PrimitiveKind.Binary), new ValueEncoding.Binary(), false),

@@ -1777,7 +1777,11 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
 
             // ── 2. issue a dev contract, key-wrapped for the EV's OEM key where possible ─
             using var contractKey = ECDsa.Create(ECCurve.NamedCurves.nistP521);
-            using var contractCert = new CertificateRequest("CN=DE*VAN*C*000001, O=Vanaheimr (dev)", contractKey, HashAlgorithmName.SHA512)
+            var contractRequest = new CertificateRequest("CN=DE*VAN*C*000001, O=Vanaheimr (dev)", contractKey, HashAlgorithmName.SHA512);
+            // Named in what the wrapped key authenticates ([V2G20-2492]), and in this form ([V2G20-1852]).
+            contractRequest.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(
+                contractRequest.PublicKey, X509SubjectKeyIdentifierHashAlgorithm.ShortSha1, critical: false));
+            using var contractCert = contractRequest
                 .CreateSelfSigned(clock.GetUtcNow().AddMinutes(-5), clock.GetUtcNow().AddYears(2));
             using var cpsKey = ECDsa.Create(ECCurve.NamedCurves.nistP521);
             using var cpsCert = new CertificateRequest("CN=Vanaheimr CPS (dev)", cpsKey, HashAlgorithmName.SHA512)
@@ -1791,7 +1795,8 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
                 if (oemEcdh is not null)
                 {
                     using (oemEcdh)
-                        (dhPub, wrapped) = ContractProvisioning.EncryptContractKey(oemEcdh.PublicKey, contractKey);
+                        (dhPub, wrapped) = ContractProvisioning.EncryptContractKey(oemEcdh.PublicKey, contractKey,
+                                                                                  ContractProvisioning.PcidOf(oemLeaf), contractCert);
                     encryptedForOem = true;
                 }
                 else
@@ -1800,7 +1805,8 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
                     // ECDH exists. Fill the mandatory choice with a well-formed blob wrapped for a throwaway
                     // recipient so the message stays schema-valid; the EV cannot unwrap it (recorded above).
                     using var throwaway = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP521);
-                    (dhPub, wrapped) = ContractProvisioning.EncryptContractKey(throwaway.PublicKey, contractKey);
+                    (dhPub, wrapped) = ContractProvisioning.EncryptContractKey(throwaway.PublicKey, contractKey,
+                                                                              ContractProvisioning.PcidOf(oemLeaf), contractCert);
                 }
             }
 

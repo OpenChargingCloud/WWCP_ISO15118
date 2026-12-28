@@ -61,11 +61,11 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
     /// applies to a price schedule.
     /// </para>
     /// <para>
-    /// <b>ISO's grammar alone.</b> As with <see cref="Iso20PriceScheduleCheck"/>, and for the same reason:
-    /// the counterparty that signs under Josev's standalone grammar does not implement -20 provisioning at
-    /// all (<c>NotImplementedError</c> on both sides), so a second attempt here would be code no counterparty
-    /// exercises. The <i>request</i> direction is different — our SECC does try both there, because a foreign
-    /// EVCC really can arrive signing Josev-style.
+    /// <b>Both grammars.</b> The SignedInfo may have been encoded with the grammar of the message set, as
+    /// our SECC does it, or with that of XMLDSig standing alone. Until 2026-12-28 only the first was
+    /// accepted here, on the ground that nobody signs a -20 contract the other way. But the second is what
+    /// [V2G20-1449] asks for, and what the one provisioning service we have a real response from does in
+    /// -2: a car that accepts nothing else would refuse every contract that is signed as the standard says.
     /// </para>
     /// </remarks>
     public static class Iso20ContractCheck
@@ -99,7 +99,9 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
                 using var cpsLeaf = X509CertificateLoader.LoadCertificate(res.CPSCertificateChain.Certificate);
                 using var cpsPublicKey = cpsLeaf.GetECDsaPublicKey();
                 signatureOk = cpsPublicKey is not null
-                           && V2GSignature.Verify(sig.SignedInfo, sig.SignatureValue.Value, cpsPublicKey);
+                           && (V2GSignature.Verify(sig.SignedInfo, sig.SignatureValue.Value, cpsPublicKey)
+                               || XmlDsigInteropVerify.VerifyStandaloneXmldsig(sig.SignedInfo, sig.SignatureValue.Value,
+                                                                               cpsPublicKey, HashAlgorithmName.SHA512));
             }
             catch (CryptographicException)
             {

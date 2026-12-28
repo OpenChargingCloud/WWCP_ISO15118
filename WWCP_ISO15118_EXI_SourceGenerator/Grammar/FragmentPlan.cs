@@ -19,5 +19,21 @@ namespace cloud.charging.open.protocols.ISO15118.EXI.SourceGenerator.Grammar
 {
     /// <summary>A signable element that gets an EXI fragment encoder/decoder: its fragment-grammar
     /// event code and the generated type that carries its content.</summary>
-    internal sealed record FragmentPlan(string ElementName, string TypeName, int EventCode);
+    /// <param name="Relaxed">Set when the element's name has several types and its content therefore
+    /// cannot be encoded with the grammar of any one of them.</param>
+    internal sealed record FragmentPlan(string ElementName, string TypeName, int EventCode,
+                                        RelaxedFragmentPlan? Relaxed = null);
+
+    /// <summary>The event codes of a string element with attributes under the Schema-informed Element
+    /// Fragment Grammar (EXI 1.0 §8.5.3).</summary>
+    /// <param name="AttributeEventCodes">One per attribute, in the order of the type's attributes.</param>
+    /// <param name="ValueEventCode">CH, while attributes may still follow.</param>
+    /// <param name="StartBits">The width of the event codes up to and including the value.</param>
+    /// <param name="EndEventCode">EE, after the value.</param>
+    /// <param name="ContentBits">The width of the event codes after the value.</param>
+    internal sealed record RelaxedFragmentPlan(System.Collections.Generic.IReadOnlyList<int> AttributeEventCodes,
+                                               int ValueEventCode,
+                                               int StartBits,
+                                               int EndEventCode,
+                                               int ContentBits);
 }

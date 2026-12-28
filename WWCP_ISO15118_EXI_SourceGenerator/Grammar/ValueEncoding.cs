@@ -27,6 +27,7 @@ namespace cloud.charging.open.protocols.ISO15118.EXI.SourceGenerator.Grammar
     {
         public sealed record UnsignedInt : ValueEncoding;
         public sealed record SignedInt : ValueEncoding;            // xs:byte/short/int/long → EXI Integer
+        public sealed record Integer : ValueEncoding;              // xs:integer → EXI Integer of any size
         public sealed record Binary : ValueEncoding;               // xs:hexBinary / xs:base64Binary → byte[]
         public sealed record StringValue : ValueEncoding;
 

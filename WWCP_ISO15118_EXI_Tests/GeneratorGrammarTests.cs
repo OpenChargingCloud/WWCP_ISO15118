@@ -439,11 +439,11 @@ namespace cloud.charging.open.protocols.ISO15118.EXI.Tests
             Assert.That(src, Does.Contain("KeyInfo? KeyInfo"));
             Assert.That(src, Does.Contain("(XMLDSig) is deferred to Phase 3"));
             // The self-contained data type from the opaque namespace IS modelled (unprefixed built-ins
-            // resolved via the default XSD namespace: string -> string, integer -> long/EXI Integer).
+            // resolved via the default XSD namespace: string -> string, integer -> BigInteger/EXI Integer).
             Assert.That(src, Does.Contain("record X509IssuerSerialType"));
             Assert.That(src, Does.Contain("string X509IssuerName"));
-            Assert.That(src, Does.Contain("long X509SerialNumber"));
-            Assert.That(src, Does.Contain("ExiPrimitives.WriteSignedInteger"));
+            Assert.That(src, Does.Contain("System.Numerics.BigInteger X509SerialNumber"));
+            Assert.That(src, Does.Contain("ExiPrimitives.WriteInteger"));
         }
 
         [Test]

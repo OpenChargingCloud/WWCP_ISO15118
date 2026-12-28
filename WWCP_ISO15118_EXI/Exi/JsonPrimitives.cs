@@ -18,6 +18,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Numerics;
 using System.Text.Json.Nodes;
 
 namespace cloud.charging.open.protocols.ISO15118.EXI
@@ -157,9 +158,9 @@ namespace cloud.charging.open.protocols.ISO15118.EXI
         /// Not a number, and this is the one place the format deliberately departs from the obvious
         /// encoding. JSON has no integers — only doubles — and the JSON-LD side of this bridge is
         /// consumed by JavaScript, where every number above 2^53 is silently rounded. ISO 15118 has
-        /// several fields that reach past it: <c>X509SerialNumber</c> is an <c>xs:long</c> and real
-        /// certificate serials use the full range, and <c>TimeAnchor</c>/<c>TimeStamp</c> are
-        /// <c>xs:unsignedLong</c>.
+        /// several fields that reach past it: <c>TimeAnchor</c> and <c>TimeStamp</c> are
+        /// <c>xs:unsignedLong</c>, and <c>X509SerialNumber</c> is an <c>xs:integer</c>, for which see
+        /// <see cref="Integer"/>.
         /// </para>
         /// <para>
         /// The corruption would be silent, would not reproduce in C#, and would not be caught by a
@@ -179,6 +180,14 @@ namespace cloud.charging.open.protocols.ISO15118.EXI
                               CultureInfo.InvariantCulture, out var value)
                    ? value
                    : throw new JsonLdException($"{owner}.{property} is not an unsigned 64-bit integer.");
+
+        /// <summary>An <c>xs:integer</c>, such as the serial number of a certificate. A string for the
+        /// reason <see cref="Int64"/> gives, and here a double would not even come close.</summary>
+        public static BigInteger Integer(JsonNode node, string property, string owner)
+            => BigInteger.TryParse(StringValue(node, property, owner), NumberStyles.AllowLeadingSign,
+                                   CultureInfo.InvariantCulture, out var value)
+                   ? value
+                   : throw new JsonLdException($"{owner}.{property} is not an integer.");
 
         public static string StringValue(JsonNode node, string property, string owner)
             => Read(node, property, owner, n => n.GetValue<string>());
@@ -213,6 +222,7 @@ namespace cloud.charging.open.protocols.ISO15118.EXI
         /// <summary>A 64-bit integer as it goes out — see <see cref="Int64"/> for why it is a string.</summary>
         public static string FromInt64(long value)   => value.ToString(CultureInfo.InvariantCulture);
         public static string FromUInt64(ulong value) => value.ToString(CultureInfo.InvariantCulture);
+        public static string FromInteger(BigInteger value) => value.ToString(CultureInfo.InvariantCulture);
 
         public static TEnum Enumeration<TEnum>(JsonNode node, string property, string owner)
             where TEnum : struct, Enum

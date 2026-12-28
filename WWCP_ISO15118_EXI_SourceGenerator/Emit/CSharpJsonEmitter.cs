@@ -470,6 +470,7 @@ namespace cloud.charging.open.protocols.ISO15118.EXI.SourceGenerator.Emit
         {
             PrimitiveKind.Int64  => $"JsonValue.Create(JsonPrimitives.FromInt64({access}))",
             PrimitiveKind.UInt64 => $"JsonValue.Create(JsonPrimitives.FromUInt64({access}))",
+            PrimitiveKind.Integer => $"JsonValue.Create(JsonPrimitives.FromInteger({access}))",
             PrimitiveKind.Binary => $"JsonValue.Create(JsonPrimitives.ToHex({access}))",
             _                    => $"JsonValue.Create({access})",
         };
@@ -520,6 +521,7 @@ namespace cloud.charging.open.protocols.ISO15118.EXI.SourceGenerator.Emit
                 PrimitiveKind.UInt16 => "UInt16",
                 PrimitiveKind.UInt32 => "UInt32",
                 PrimitiveKind.UInt64 => "UInt64",
+                PrimitiveKind.Integer => "Integer",
                 PrimitiveKind.String => "StringValue",
                 PrimitiveKind.Binary => "Binary",
                 _ => throw new NotSupportedException($"Unmapped primitive kind '{kind}' in the JSON emitter."),

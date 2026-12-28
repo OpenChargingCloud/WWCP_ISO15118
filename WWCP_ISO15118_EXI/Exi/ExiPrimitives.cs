@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 
+using System.Numerics;
 using System.Text;
 
 namespace cloud.charging.open.protocols.ISO15118.EXI
@@ -135,6 +136,62 @@ namespace cloud.charging.open.protocols.ISO15118.EXI
             if (mag > long.MaxValue)
                 throw new InvalidDataException("EXI Signed Integer magnitude out of 64-bit range.");
             return negative ? -(long)mag - 1 : (long)mag;
+        }
+
+        // -----------------------------------------------------------------------
+        //  Integer of any size (EXI §7.1.5) — xs:integer
+        // -----------------------------------------------------------------------
+
+        /// <summary>
+        /// How many 7-bit groups an xs:integer is read with at most, which is 512 bits. The largest one
+        /// ISO 15118 transports is the serial number of a certificate, and RFC 5280 gives that 20 octets.
+        /// Without a limit a peer could keep a reader busy for as long as it likes.
+        /// </summary>
+        private const int MaxIntegerGroups = 74;
+
+        /// <summary>
+        /// Encode an EXI Integer that need not fit into 64 bits: the same bits as
+        /// <see cref="WriteSignedInteger"/> for every value that does.
+        /// </summary>
+        public static void WriteInteger(ref BitWriter w, BigInteger value)
+        {
+
+            w.WriteBits(value.Sign < 0 ? 1u : 0u, 1);
+
+            var magnitude = value.Sign < 0 ? -(value + 1) : value;
+
+            do
+            {
+                var chunk   = (uint) (magnitude & 0x7F);
+                magnitude >>= 7;
+                w.WriteBits(magnitude.IsZero ? chunk : chunk | 0x80, 8);
+            }
+            while (!magnitude.IsZero);
+
+        }
+
+        /// <summary>
+        /// Decode an EXI Integer that need not fit into 64 bits.
+        /// </summary>
+        public static BigInteger ReadInteger(ref BitReader r)
+        {
+
+            bool negative   = r.ReadBits(1) != 0;
+            var  magnitude  = BigInteger.Zero;
+
+            for (int group = 0; group < MaxIntegerGroups; group++)
+            {
+
+                uint chunk  = r.ReadBits(8);
+                magnitude  |= new BigInteger(chunk & 0x7F) << (7 * group);
+
+                if ((chunk & 0x80) == 0)
+                    return negative ? -magnitude - 1 : magnitude;
+
+            }
+
+            throw new InvalidDataException("EXI Integer is longer than 512 bits.");
+
         }
 
         // -----------------------------------------------------------------------

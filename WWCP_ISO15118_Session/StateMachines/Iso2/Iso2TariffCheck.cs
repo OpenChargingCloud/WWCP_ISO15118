@@ -86,9 +86,9 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
                          && V2GSignature.VerifyReference(reference, buf.AsSpan(0, n));
             }
 
-            // (2) the ECDSA signature over the SignedInfo — ISO's grammar first, then Josev's. Reporting
-            //     which one matched is the point: "it verified" and "it verified the way the standard says"
-            //     are different facts, and only one of them is a conformance statement.
+            // (2) the ECDSA signature over the SignedInfo, in either grammar. Reporting which one matched is
+            //     the point: "it verified" and "it verified the way the standard says" are different facts,
+            //     and only one of them is a conformance statement: "xmldsig-standalone" ([V2G2-1020]).
             if (verifyKey is null)
                 return new Iso2TariffSignatureVerdict(true, digestOk, false, "none");
 

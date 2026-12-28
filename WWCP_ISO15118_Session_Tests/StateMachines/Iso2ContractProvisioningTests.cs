@@ -21,6 +21,7 @@ using System.Security.Cryptography.X509Certificates;
 using cloud.charging.open.protocols.ISO15118.Session;
 using cloud.charging.open.protocols.ISO15118.StateMachines;
 using cloud.charging.open.protocols.ISO15118.StateMachines.Iso2;
+using cloud.charging.open.protocols.ISO15118.Tests.StateMachines;
 using cloud.charging.open.protocols.ISO15118_2;
 using cloud.charging.open.protocols.ISO15118_2.Generated;
 
@@ -302,9 +303,51 @@ namespace cloud.charging.open.protocols.ISO15118.Session.Tests.StateMachines
                     Assert.That(response.Header.Signature.SignedInfo.Reference.Select(r => r.URI),
                                 Is.EquivalentTo(new[] { "#id1", "#id2", "#id3", "#id4" }));
 
+                    // Signed as [V2G2-1020] has it, and not merely in a form our own car puts up with.
+                    Assert.That(Iso2ContractCheck.Evaluate(install, response.Header.Signature),
+                                Is.EqualTo(new Iso2ContractVerdict(true, 4, true, true, "xmldsig-standalone")));
+
                     // And the car can actually use what it got.
                     Assert.That(ContractProvisioning.Matches(recovered, issuedPublicKey), Is.True);
                     Assert.That(install.EMAID.Value, Is.Not.Empty);
+
+                });
+
+            }
+
+        }
+
+        /// <summary>
+        /// Stations of before 2026-12-28 signed with the schema of the messages. A car still takes that, and
+        /// says so.
+        /// </summary>
+        [Test]
+        public void A_contract_an_older_station_signed_is_still_accepted()
+        {
+
+            var (oemDer, signKey, agreement) = OemCredential();
+            using var provisioningKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            using var provisioning    = new CertificateRequest("CN=Provisioning service", provisioningKey, HashAlgorithmName.SHA256)
+                                            .CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
+            using (signKey)
+            using (agreement)
+            {
+
+                var secc       = SeccAtProvisioning(out _);
+                var response   = secc.Handle(SignedInstallation(secc, oemDer, signKey));
+                var signedInfo = response.Header.Signature!.SignedInfo;
+                var install    = (CertificateInstallationResType) response.Body.BodyElement! with {
+                                     SAProvisioningCertificateChain = new CertificateChainType(Id: null, provisioning.RawData, SubCertificates: null)
+                                 };
+
+                Assert.Multiple(() => {
+
+                    Assert.That(Iso2ContractCheck.Evaluate(install, V2GSignature.BuildSignature(signedInfo, V2GSignature.Sign(signedInfo, provisioningKey))),
+                                Is.EqualTo(new Iso2ContractVerdict(true, 4, true, true,  "iso2-msgdef")));
+
+                    Assert.That(Iso2ContractCheck.Evaluate(install, response.Header.Signature),
+                                Is.EqualTo(new Iso2ContractVerdict(true, 4, true, false, "none")),
+                                "signed by somebody else");
 
                 });
 
@@ -383,6 +426,8 @@ namespace cloud.charging.open.protocols.ISO15118.Session.Tests.StateMachines
                     // The eMAID is the car's, carried over: a renewal renews a contract, it does not issue
                     // a different one.
                     Assert.That(update.EMAID.Value, Is.EqualTo("DE-VAN-C00000009-7"));
+                    Assert.That(Iso2ContractCheck.Evaluate(update, response.Header.Signature),
+                                Is.EqualTo(new Iso2ContractVerdict(true, 4, true, true, "xmldsig-standalone")));
                     Assert.That(ContractProvisioning.Matches(recovered, issuedPublicKey), Is.True);
 
                 });
@@ -437,6 +482,47 @@ namespace cloud.charging.open.protocols.ISO15118.Session.Tests.StateMachines
                                      .CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
                 return cert.RawData;
             }
+
+        }
+
+        #endregion
+
+        #region The tariffs
+
+        /// <summary>
+        /// A whole session with a station that signs its tariffs, all of them under one signature, and a car
+        /// that knows whose they should be, or thinks it does.
+        /// </summary>
+        [TestCase(true)]
+        [TestCase(false)]
+        public async Task Signed_tariffs_are_accepted_only_from_who_signed_them(Boolean TheRightKey)
+        {
+
+            using var tariffKey  = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            using var anotherKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            using var timeout    = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+
+            var (vehicleEnd, stationEnd) = InMemoryStream.Pair();
+
+            var station = new Secc2(PowerMode.Ac, TimeSpan.FromSeconds(60), TimeProvider.System) { TariffSignKey = tariffKey };
+            var vehicle = new Evcc2(vehicleEnd, PowerMode.Ac, TimeProvider.System, new NoDelay(), TimeSpan.FromSeconds(5)) {
+                              TariffVerifyKey = TheRightKey ? tariffKey : anotherKey
+                          };
+
+            var running = station.RunAsync(stationEnd, timeout.Token);
+            await vehicle.RunAsync(timeout.Token);
+            vehicleEnd.Dispose();
+            await running;
+
+            Assert.That(vehicle.Tariff, Is.Not.Null);
+
+            Assert.Multiple(() => {
+                Assert.That(vehicle.Tariff!.TuplesOffered,    Is.GreaterThan(1));
+                Assert.That(vehicle.Tariff.SignaturePresent,  Is.True);
+                Assert.That(vehicle.Tariff.DigestOk,          Is.True);
+                Assert.That(vehicle.Tariff.SignatureOk,       Is.EqualTo(TheRightKey));
+                Assert.That(vehicle.Tariff.SignatureGrammar,  Is.EqualTo(TheRightKey ? "xmldsig-standalone" : "none"));
+            });
 
         }
 

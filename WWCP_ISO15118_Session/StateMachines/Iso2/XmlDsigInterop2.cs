@@ -31,6 +31,10 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
     /// a mandatory <c>Transforms</c> (EXI C14N) in each Reference. The xmldsig schema is byte-identical
     /// across -2/-20, so the same <c>WWCP_ISO15118_XMLDSig</c> codec serves both; only the CLR record
     /// families differ, hence this separate structural mapping.
+    /// <para>
+    /// It is not only Josev's form: [V2G2-1020] asks for it, and Hubject's provisioning service signs that
+    /// way. Since 2026-12-28 it is the only one our -2 EVCC and SECC sign with.
+    /// </para>
     /// </summary>
     public static class XmlDsigInterop2
     {
@@ -57,10 +61,17 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
                         DigestValue: SHA256.HashData(signedElementFragment)),
                 });
 
+            return Sign(signedInfo, contractKey);
+        }
+
+        /// <summary>Signs a <c>SignedInfo</c> that is complete already, whatever the number of its
+        /// references: a provisioning response has four, a schedule offer one for each tariff.</summary>
+        public static I2.SignatureType Sign(I2.SignedInfoType signedInfo, ECDsa signingKey)
+        {
             var octets = StandaloneOctets(signedInfo)
                 ?? throw new InvalidOperationException("standalone-xmldsig SignedInfo encode failed.");
-            var rawSignature = contractKey.SignData(octets, HashAlgorithmName.SHA256,
-                                                    DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+            var rawSignature = signingKey.SignData(octets, HashAlgorithmName.SHA256,
+                                                   DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
 
             return new I2.SignatureType(
                 Id: null,
@@ -88,8 +99,8 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
         /// Public because signing and verifying must derive them the same way — deriving them twice is how
         /// the two drift apart, and the Swift port shares one helper here for exactly that reason. It is
         /// also what a corpus generator needs: a multi-reference SignedInfo (a signed SASchedule offer has
-        /// one reference per SalesTariff) cannot go through <see cref="Sign"/>, which builds a
-        /// single-reference one.
+        /// one reference per SalesTariff) cannot go through the <c>Sign</c> that builds a single-reference
+        /// one.
         /// </para></summary>
         public static byte[]? StandaloneOctets(I2.SignedInfoType signedInfo)
         {

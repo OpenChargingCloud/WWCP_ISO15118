@@ -31,7 +31,8 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
     /// <summary>Outcome of validating a -2 Plug &amp; Charge signed <c>AuthorizationReq</c>: GenChallenge echo,
     /// reference digest over the body-element fragment, and the ECDSA signature against the contract leaf
     /// stored at PaymentDetails — with the <c>SignedInfo</c> grammar it verified under
-    /// (<c>iso2-msgdef</c> = our/cbV2G combined form, <c>xmldsig-standalone</c> = the Josev form).</summary>
+    /// (<c>xmldsig-standalone</c> = the form of [V2G2-1020], which Josev uses as well, <c>iso2-msgdef</c> =
+    /// the combined form our SECC signed with until 2026-12-28).</summary>
     /// <param name="Chain">How the contract chain fared against the configured V2G roots, or
     /// <c>ChainResult.NotConfigured</c> when no roots were given — which is not the same as a pass and must
     /// never be reported as one.</param>
@@ -870,6 +871,7 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
         /// The provisioning signature: one header signature over <b>four</b> references — the contract
         /// chain, the encrypted key, the DH public key and the eMAID (§7.9.2.4.2). Four, where every other
         /// signed message in -2 has one, and each element carries its own <c>Id</c> for the reference URI.
+        /// The SignedInfo is encoded with the schema of XMLDSig alone ([V2G2-1020]).
         /// </summary>
         private SignatureType SignProvisioning(CertificateChainType chain,
                                                ContractSignatureEncryptedPrivateKeyType key,
@@ -895,7 +897,7 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
                 throw new InvalidOperationException("provisioning response: not all four signed elements encoded.");
 
             var signedInfo = V2GSignature.BuildSignedInfo(references, includeExiTransform: true);
-            return V2GSignature.BuildSignature(signedInfo, V2GSignature.Sign(signedInfo, _provisioningKey));
+            return XmlDsigInterop2.Sign(signedInfo, _provisioningKey);
 
         }
 
@@ -1122,7 +1124,8 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
                 ConsumptionCost: Array.Empty<ConsumptionCostType>());
 
         /// <summary>ONE header signature covering ALL offered SalesTariffs (one reference per tariff Id,
-        /// §7.9.2.5), in the spec/cbV2G combined-grammar form. Fachlich this is the Mobility Operator's
+        /// §7.9.2.5), encoded with the schema of XMLDSig alone ([V2G2-1020]); until 2026-12-28 it was with
+        /// that of the messages. Fachlich this is the Mobility Operator's
         /// signature relayed by the SECC; here the configured tariff key signs directly. NOTE the honest
         /// validation limit: a Josev EVCC carries tariff verification only as a code TODO and ignores the
         /// signature — only our own EVCC (loopback/CI) actually verifies it.</summary>
@@ -1142,7 +1145,7 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
             // session in ChargeParameterDiscovery — found live 2026-07-22, same bug class as its -20
             // CertificateInstallation counterpart.
             var signedInfo = V2GSignature.BuildSignedInfo(references, includeExiTransform: true);
-            return V2GSignature.BuildSignature(signedInfo, V2GSignature.Sign(signedInfo, TariffSignKey!));
+            return XmlDsigInterop2.Sign(signedInfo, TariffSignKey!);
         }
 
         /// <summary>Validates the <c>PowerDeliveryReq(Start)</c> against the offer: unknown tuple id →

@@ -105,7 +105,7 @@ The types you write against are named after the XSD, not after the prose of the 
 
 Correctness is pinned against a reference encoder rather than against our own opinion. The vectors
 under `WWCP_ISO15118_EXI_Tests/Vectors/` are bytes produced by cbV2G and EXIficient, and the rule is
-in `CLAUDE.md`: never change wire semantics speculatively, only on a concrete byte diff against one
+in `AGENTS.md`: never change wire semantics speculatively, only on a concrete byte diff against one
 of them.
 
 ```bash

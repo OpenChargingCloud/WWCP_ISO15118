@@ -65,5 +65,5 @@ of the two fails in the way that looks like it works.
 That means the schemas you fetched are not the revision this codec was pinned against — ISO
 publishes amendments, and `…/Amd/` gains entries. The vector corpus under
 `WWCP_ISO15118_EXI_Tests/Vectors/` is bytes produced by cbV2G and EXIficient, so it is the thing
-that tells you, and `CLAUDE.md` has the rule that follows: never change wire semantics
+that tells you, and `AGENTS.md` has the rule that follows: never change wire semantics
 speculatively, only on a concrete byte diff against a reference encoder.

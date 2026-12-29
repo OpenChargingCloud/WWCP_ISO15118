@@ -28,7 +28,7 @@ Everything the session layer implements, on the station side:
 | **CertificateInstallation** | `-20` contract provisioning, including whether the issued key could be wrapped for the car's OEM key |
 | **Scheduled and Dynamic** | `--dynamic` puts the Dynamic control-mode parameter set first |
 | **Signed tariffs** | `--tariff-cert` signs the `-2` SalesTariff / `-20` AbsolutePriceSchedule offer |
-| **Pause / resume** | keeps accepting after a paused session, and for `-20` verifies that the car coming back is the car that left |
+| **Pause / resume** | keeps accepting after a paused session, and for `-20` verifies that the car coming back is the car that left. For `-2` it offers what `[V2G2-741]` asks for: the payment option of the paused session alone, and what is left of its schedule |
 | **Renegotiation** | `--renegotiate` notifies once mid-loop |
 | **Signed meter readings** | `--meter <id>` installs a signing meter; `-20` `--metering-confirmation <n>` asks a Plug & Charge car to sign the reading every n charge-loop responses, and prints what each confirmation's session, reading, digest and signature came to. `--require-metering-confirmation` refuses one that does not hold. `--meter-scale 1.10` makes the meter misread by that factor and sign what it misread; a car run with `--stop-on-meter-deviation` ends the session over it, and the station prints the `EVTerminationCode` and `EVTerminationExplanation` it received |
 | **TLS** | two backends — see [Which TLS backend](#which-tls-backend-and-why-it-is-not-a-preference) below, because on Windows and macOS this is not a matter of taste |

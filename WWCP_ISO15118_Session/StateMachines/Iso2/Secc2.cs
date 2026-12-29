@@ -110,6 +110,7 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
 
         private ChainResult _contractChain = ChainResult.NotConfigured;
         private bool _contract;
+        private PaymentOption SelectedPaymentOption => _contract ? PaymentOption.Contract : PaymentOption.ExternalPayment;
         private bool _receiptRequested;   // demand exactly ONE receipt per session (see ChargingStatus)
         private byte[]? _genChallenge;
         private ECDsa? _contractKey;
@@ -142,16 +143,42 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
         public int UnknownSessionRefusals { get; private set; }
 
         /// <summary>True when the session ended with <c>ChargingSession.Pause</c> rather than Terminate —
-        /// the caller should keep <see cref="SessionId"/> and offer it as <see cref="ResumeSessionId"/> to
-        /// the next <see cref="Secc2"/> instance so the EV can rejoin ([V2G2-740]).</summary>
+        /// the caller should keep <see cref="PausedSession"/> and hand it to <see cref="OfferResume"/> of the
+        /// next <see cref="Secc2"/> instance so the EV can rejoin ([V2G2-740]).</summary>
         public bool Paused { get; private set; }
 
         /// <summary>The session id this SECC assigned (or rejoined).</summary>
         public byte[] SessionId => _sessionId;
 
         /// <summary>A paused predecessor's session id: a SessionSetupReq carrying it rejoins the old session
-        /// (<c>ResponseCode.OK_OldSessionJoined</c>); anything else starts a fresh one.</summary>
+        /// (<c>ResponseCode.OK_OldSessionJoined</c>); anything else starts a fresh one. On its own it gets the
+        /// car back in, and the station then offers what it offers every car; <see cref="ResumeTerms"/> is
+        /// what [V2G2-741] asks for on top.</summary>
         public byte[]? ResumeSessionId { get; set; }
+
+        /// <summary>What the paused session had settled on and the resumed one has to provide again
+        /// ([V2G2-741]). Null when the caller knows only the id.</summary>
+        public Iso2ResumeTerms? ResumeTerms { get; set; }
+
+        /// <summary>What to hand the next connection, or <c>null</c> when this session did not pause.</summary>
+        public ResumableSession? PausedSession
+
+            => Paused
+                   ? new ResumableSession(SessionId, Binding: null, EnergyServiceId: 0,
+                                          Iso2Terms: _offeredSchedules is { } offer
+                                                         ? new Iso2ResumeTerms(SelectedPaymentOption, offer,
+                                                                               _chosenTupleId, _schedulesOfferedAt)
+                                                         : null)
+                   : null;
+
+        /// <summary>Offer a paused predecessor to this connection, with everything it had settled on.</summary>
+        public void OfferResume(ResumableSession? paused)
+        {
+            ResumeSessionId = paused?.SessionId;
+            ResumeTerms     = paused?.Iso2Terms;
+        }
+
+        private bool _rejoined;   // the car named ResumeSessionId, so ResumeTerms apply
 
         /// <summary>When set, a new session is given this id instead of a fresh random one — the seam that
         /// makes a <b>recorded</b> session reproducible (<c>Tests/Traces</c>). The session id travels in every
@@ -248,6 +275,7 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
 
         // ── smart-charging state (see Schedules()) ──
         private SAScheduleListType? _offeredSchedules;   // what ChargeParameterDiscoveryRes offered
+        private DateTimeOffset _schedulesOfferedAt;      // and when: its times are relative to that message
         private SignatureType? _responseSignature;       // set by a builder for THIS response's header
         private byte _chosenTupleId = 1;                 // the tuple the EV's PowerDeliveryReq(Start) picked
 
@@ -601,6 +629,7 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
             if (ResumeSessionId is not null && _requestHeader!.SessionID.AsSpan().SequenceEqual(ResumeSessionId))
             {
                 _sessionId = ResumeSessionId;
+                _rejoined  = true;
                 return new SessionSetupResType(ResponseCode.OK_OldSessionJoined, "DE*ABC*E1", Now());
             }
 
@@ -618,11 +647,18 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
             return new SessionStopResType(ResponseCode.OK);
         }
 
+        /// <summary>Both options, and on a resume only the one the paused session had selected
+        /// ([V2G2-741]).</summary>
+        private PaymentOption[] OfferedPaymentOptions()
+            => _rejoined && ResumeTerms is { } terms
+                   ? [terms.PaymentOption]
+                   : [PaymentOption.Contract, PaymentOption.ExternalPayment];
+
         private BodyBaseType Discovery(ResponseCode code = ResponseCode.OK) =>
             new ServiceDiscoveryResType(code,
                 // Contract first: a Josev EVCC picks Plug & Charge whenever Contract is offered AND the
                 // session runs over TLS ([V2G2-828]); an EIM EV simply selects ExternalPayment.
-                new PaymentOptionListType(new[] { PaymentOption.Contract, PaymentOption.ExternalPayment }),
+                new PaymentOptionListType(OfferedPaymentOptions()),
                 new ChargeServiceType(ServiceID: 1, ServiceName: mode == PowerMode.Dc ? "DC" : "AC",
                     ServiceCategory.EVCharging, ServiceScope: null, FreeService: true,
                     new SupportedEnergyTransferModeType(new[]
@@ -668,10 +704,15 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
         }
 
         /// <summary>
-        /// The payment option and, with it, whether this car is going to provision a contract first.
+        /// The payment option and, with it, whether this car is going to provision a contract first. An option
+        /// that was not on offer is refused, which only a resumed session can run into: any other offers both.
         /// </summary>
         private (BodyBaseType, Phase) PaymentSelection(PaymentServiceSelectionReqType request)
         {
+
+            if (!OfferedPaymentOptions().Contains(request.SelectedPaymentOption))
+                return (new PaymentServiceSelectionResType(ResponseCode.FAILED_PaymentSelectionInvalid),
+                        Phase.PaymentSelection);
 
             _contract = request.SelectedPaymentOption == PaymentOption.Contract;
 
@@ -958,11 +999,20 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
         /// SAScheduleList ([V2G2-905]) — a live Josev EVCC crashes on its absence (found 2026-07-22; our
         /// loopback EVCC never read it, which masked the gap). Without a <see cref="TariffSignKey"/>: one
         /// tuple, one 1-hour <see cref="ThreePhase16A"/> PMax entry. With one: a two-tuple smart-charging
-        /// offer whose SalesTariffs are digitally signed into this response's header (§7.9.2.5).</summary>
+        /// offer whose SalesTariffs are digitally signed into this response's header (§7.9.2.5).
+        /// <para>
+        /// The first offer of a resumed session is what is left of the one before the pause ([V2G2-741]), so
+        /// that the charging profile the car made then still holds. It goes before
+        /// <see cref="OfferedSchedules"/>: a station that wants something else has to renegotiate
+        /// ([V2G2-755]), and after a renegotiation the offer is a new one again.
+        /// </para></summary>
         private SAScheduleListType Schedules()
         {
-            var schedules = OfferedSchedules();
-            _offeredSchedules = schedules;
+            var now       = clock.GetUtcNow();
+            var schedules = (_rejoined && _offeredSchedules is null ? ResumeTerms?.RemainingAt(now) : null)
+                                ?? OfferedSchedules();
+            _offeredSchedules   = schedules;
+            _schedulesOfferedAt = now;
             if (TariffSignKey is not null)
                 _responseSignature = SignTariffs(schedules);
             return schedules;

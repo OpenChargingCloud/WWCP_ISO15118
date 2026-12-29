@@ -309,7 +309,11 @@ namespace cloud.charging.open.protocols.ISO15118.Session.Tests.StateMachines
 
                     // And the car can actually use what it got.
                     Assert.That(ContractProvisioning.Matches(recovered, issuedPublicKey), Is.True);
-                    Assert.That(install.EMAID.Value, Is.Not.Empty);
+
+                    // eMAIDType has 14 or 15 characters, and the car names the contract by its common name
+                    // in PaymentDetails. The codec checks neither.
+                    Assert.That(install.EMAID.Value, Has.Length.InRange(14, 15));
+                    Assert.That(issued.GetNameInfo(X509NameType.SimpleName, false), Is.EqualTo(install.EMAID.Value));
 
                 });
 
@@ -401,7 +405,7 @@ namespace cloud.charging.open.protocols.ISO15118.Session.Tests.StateMachines
 
                 var request = new CertificateUpdateReqType("id1",
                                   new CertificateChainType(Id: null, oldDer, SubCertificates: null),
-                                  "DE-VAN-C00000009-7",
+                                  "DEVANC00000009",
                                   new ListOfRootCertificateIDsType(new[] { new X509IssuerSerialType("CN=V2GRootCA (dev)", 1) }));
 
                 var fragment = new Byte[4096];
@@ -425,7 +429,7 @@ namespace cloud.charging.open.protocols.ISO15118.Session.Tests.StateMachines
 
                     // The eMAID is the car's, carried over: a renewal renews a contract, it does not issue
                     // a different one.
-                    Assert.That(update.EMAID.Value, Is.EqualTo("DE-VAN-C00000009-7"));
+                    Assert.That(update.EMAID.Value, Is.EqualTo("DEVANC00000009"));
                     Assert.That(Iso2ContractCheck.Evaluate(update, response.Header.Signature),
                                 Is.EqualTo(new Iso2ContractVerdict(true, 4, true, true, "xmldsig-standalone")));
                     Assert.That(ContractProvisioning.Matches(recovered, issuedPublicKey), Is.True);
@@ -469,7 +473,7 @@ namespace cloud.charging.open.protocols.ISO15118.Session.Tests.StateMachines
             var secc = SeccAtProvisioning(out _);
 
             var details = secc.Handle(Request(secc, new PaymentDetailsReqType(
-                              "DE-VAN-C00000001-6",
+                              "DEVANC00000001",
                               new CertificateChainType(Id: null, SelfSigned(), SubCertificates: null))));
 
             Assert.That(((PaymentDetailsResType) details.Body.BodyElement!).ResponseCode, Is.EqualTo(ResponseCode.OK));
@@ -478,7 +482,7 @@ namespace cloud.charging.open.protocols.ISO15118.Session.Tests.StateMachines
             static Byte[] SelfSigned()
             {
                 using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-                using var cert = new CertificateRequest("CN=DE-VAN-C00000001-6", key, HashAlgorithmName.SHA256)
+                using var cert = new CertificateRequest("CN=DEVANC00000001", key, HashAlgorithmName.SHA256)
                                      .CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
                 return cert.RawData;
             }

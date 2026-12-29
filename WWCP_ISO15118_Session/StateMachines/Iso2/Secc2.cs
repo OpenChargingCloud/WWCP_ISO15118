@@ -800,6 +800,14 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
         }
 
         /// <summary>
+        /// The eMAID a throwaway contract is issued under, without separators and without the optional check
+        /// digit: <c>eMAIDType</c> has 14 or 15 characters. Until 2026-12-29 this was
+        /// <c>DE-VAN-C00000001-6</c>, which has 18. Our own car did not mind, and Josev's gave up on the
+        /// whole CertificateInstallationRes over it.
+        /// </summary>
+        private const string DevContractEmaid = "DEVANC00000001";
+
+        /// <summary>
         /// Mints a throwaway contract and wraps its private key for <paramref name="receiverCertificate"/>.
         /// The four signed elements of either response, in the order §7.9.2.4.2 signs them.
         /// </summary>
@@ -808,7 +816,7 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
             X509Certificate2? receiverCertificate, string? emaid = null)
         {
 
-            emaid ??= "DE-VAN-C00000001-6";
+            emaid ??= DevContractEmaid;
 
             using var contractKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             using var contractCert = new CertificateRequest($"CN={emaid}, O=Vanaheimr (dev)", contractKey,

@@ -247,11 +247,11 @@ namespace cloud.charging.open.protocols.ISO15118.SECC
                 {
                     InstalledMeter = MeterOf(args),
                     ContractChainValidator = trust,
-                    ResumeSessionId = resume?.SessionId,
                     RequestRenegotiation = args.Renegotiate,
                     TariffSignKey = args.TariffCertPath is not null
                         ? LoadTariffKey(args.TariffCertPath, args.TariffCertPass) : null,
                 };
+                secc2.OfferResume(resume);
                 try { await secc2.RunAsync(stream); }
                 finally
                 {
@@ -270,7 +270,7 @@ namespace cloud.charging.open.protocols.ISO15118.SECC
                 }
                 if (secc2.Renegotiations > 0)
                     Console.WriteLine($"-2 Renegotiation cycles: {secc2.Renegotiations}.");
-                return secc2.Paused ? new ResumableSession(secc2.SessionId, null, 0) : null;
+                return secc2.PausedSession;
             }
             else
             {

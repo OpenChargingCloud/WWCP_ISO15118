@@ -15,6 +15,8 @@
  * limitations under the License.
  */
 
+using cloud.charging.open.protocols.ISO15118.StateMachines.Iso2;
+
 namespace cloud.charging.open.protocols.ISO15118.Session
 {
 
@@ -39,12 +41,17 @@ namespace cloud.charging.open.protocols.ISO15118.Session
     /// Only needed where nothing else remembers — a car whose pack is carried across the pause has the
     /// better answer in the pack, and <c>Evcc2</c> prefers it. See <c>Iso2.Evcc2.AlreadyChargedWh</c>.
     /// </param>
+    /// <param name="Iso2Terms">
+    /// What a `-2` station had offered and the car had selected, so the resumed session can be given the same
+    /// again (`[V2G2-741]`). Null for `-20`, for a car, and where only the id is known.
+    /// </param>
     /// <remarks>
     /// These travel together because they are only meaningful together, and because keeping them apart
     /// is how the session id came to be offered without anything to authenticate it — the defect this type
     /// exists downstream of.
     /// </remarks>
     public sealed record ResumableSession(byte[] SessionId, byte[]? Binding, ushort EnergyServiceId,
-                                          Double DeliveredWh = 0);
+                                          Double DeliveredWh = 0,
+                                          Iso2ResumeTerms? Iso2Terms = null);
 
 }

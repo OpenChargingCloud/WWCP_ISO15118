@@ -433,7 +433,8 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
             ushort chargeServiceId = discovery.ChargeService?.ServiceID
                 ?? throw new SessionAborted("ServiceDiscovery: the station advertised no ChargeService.");
 
-            bool contract = Pnc is not null && discovery.PaymentOptionList.PaymentOption.Contains(PaymentOption.Contract);
+            var paymentOption = SelectPaymentOption(discovery);
+            bool contract     = paymentOption == PaymentOption.Contract;
 
             // Contract provisioning is a value-added service in -2: it has to be found in the station's
             // ServiceList and then *selected* by id, where -20 needs only a flag in AuthorizationSetupRes.
@@ -449,7 +450,7 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
                                                          ?? (short) (CertInstallRequest!.Action == Iso2CertificateAction.Update ? 2 : 1)));
 
             await Send<PaymentServiceSelectionResType>(new PaymentServiceSelectionReqType(
-                contract ? PaymentOption.Contract : PaymentOption.ExternalPayment,
+                paymentOption,
                 new SelectedServiceListType(selected.ToArray())), ct);
 
             if (certificateService is not null)
@@ -1037,6 +1038,33 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
             throw new SessionAborted(
                 $"ServiceDiscovery: the station offers no {(mode == PowerMode.Dc ? "DC" : "AC")} energy "
               + $"transfer mode (offered: {(offered.Count == 0 ? "none" : String.Join(", ", offered))}).");
+
+        }
+
+        /// <summary>
+        /// How this car is going to pay: by contract when it has one and the station takes it, else by external
+        /// payment - and only by what is on offer.
+        /// </summary>
+        /// <remarks>
+        /// External payment used to be the answer whenever it was not a contract, offered or not. A station that
+        /// resumes a paused contract session offers <c>Contract</c> alone ([V2G2-741]), and so does one set up
+        /// that way; EVerest answered <c>FAILED_PaymentSelectionInvalid</c>, rightly (2026-12-29).
+        /// </remarks>
+        private PaymentOption SelectPaymentOption(ServiceDiscoveryResType discovery)
+        {
+
+            var offered = discovery.PaymentOptionList.PaymentOption;
+
+            if (Pnc is not null && offered.Contains(PaymentOption.Contract))
+                return PaymentOption.Contract;
+
+            if (offered.Contains(PaymentOption.ExternalPayment))
+                return PaymentOption.ExternalPayment;
+
+            throw new SessionAborted(
+                $"ServiceDiscovery: the station offers no payment option this car can use (offered: "
+              + $"{(offered.Count == 0 ? "none" : String.Join(", ", offered))}; the car has "
+              + $"{(Pnc is null ? "no contract" : "a contract")}).");
 
         }
 

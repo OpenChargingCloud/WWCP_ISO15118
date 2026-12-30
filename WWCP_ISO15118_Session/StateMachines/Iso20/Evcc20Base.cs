@@ -306,14 +306,15 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
         /// <summary>What to carry into the next connection after ending with <c>ChargingSession.Pause</c>.</summary>
         public ResumableSession PausedSession
 
-            => new (SessionId, SessionBinding, SelectedEnergyServiceId);
+            => new (SessionId, SessionBinding, SelectedEnergyServiceId, SeccOffset: SessionCtx.SeccOffset);
 
-        /// <summary>Resume a paused predecessor — all three values at once; see <see cref="ResumeBinding"/>.</summary>
+        /// <summary>Resume a paused predecessor — all its values at once; see <see cref="ResumeBinding"/>.</summary>
         public void ResumeFrom(ResumableSession? paused)
         {
             ResumeSessionId       = paused?.SessionId;
             ResumeBinding         = paused?.Binding;
             ResumeEnergyServiceId = paused?.EnergyServiceId ?? 0;
+            SessionCtx.SeccOffset = paused?.SeccOffset;
         }
 
         /// <summary>The session id in effect — keep it for a resume after a paused session.</summary>
@@ -928,8 +929,12 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
                 SessionCtx.SessionId = ResumeSessionId;   // rejoin: the SessionSetupReq header carries the paused id
 
             var setupRes = await Exchange<SessionSetupRes>(MessageSet.Iso20CommonMessages,
-                dest => new SessionSetupReq(SessionCtx.ToCommonHeader(), "EVCC01").TryEncode(dest, out int n) ? n : throw EncodeFailed(), ct);
+                dest => new SessionSetupReq(SessionCtx.ToOpeningHeader(), "EVCC01").TryEncode(dest, out int n) ? n : throw EncodeFailed(), ct);
             SessionSetupCode = setupRes.ResponseCode;
+
+            // From here on this car stamps in the station's time, whatever its own clock says.
+            SessionCtx.Synchronize(SeccTimeStamp!.Value, _lastReceived,
+                                   joined: SessionSetupCode == ResponseCode.OK_OldSessionJoined);
 
             // Adopt the SECC-assigned SessionID: every subsequent request header must carry it, not the
             // all-zero id the EVCC opens SessionSetup with (ISO 15118-20 §7.9.2.4). A live Josev interop run

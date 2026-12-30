@@ -41,6 +41,18 @@ namespace cloud.charging.open.protocols.ISO15118.Session
         // How far a peer's clock may be off for its stamp still to be taken as seconds.
         private const ulong SecondsWindow = 86_400;
 
+        // April 2022, when -20 was published. A clock before that is not set.
+        private const ulong FirstPossible = 1_648_771_200 * MicrosecondsPerSecond;
+
+        // Year 9999. Beyond it a stamp is no time, and the sums below could leave 64 bits.
+        private const ulong LastPossible = 253_402_300_799 * MicrosecondsPerSecond;
+
+        /// <summary>Whether a car whose own clock says this knows the time at all ([V2G20-1535]).</summary>
+        public static bool IsKnown(ulong ownMicroseconds) => ownMicroseconds >= FirstPossible;
+
+        /// <summary>Whether a peer's stamp can be a time.</summary>
+        public static bool IsTime(ulong microseconds) => microseconds <= LastPossible;
+
         /// <summary>A moment as -20 writes it.</summary>
         public static ulong Microseconds(DateTimeOffset at)
             => (ulong) ((at - DateTimeOffset.UnixEpoch).Ticks / TimeSpan.TicksPerMicrosecond);

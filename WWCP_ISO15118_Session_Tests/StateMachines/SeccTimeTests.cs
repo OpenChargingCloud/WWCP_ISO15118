@@ -50,9 +50,14 @@ public class SeccTimeTests
     /// <summary>A moment between two seconds.</summary>
     private const UInt64 Microseconds = Seconds * 1_000_000 + 700_123;
 
-    private sealed class FrozenClock : TimeProvider
+    /// <summary>Five seconds after a station without a network was switched on.</summary>
+    private const UInt64 SwitchedOn   = 5_000_000;
+
+    /// <summary>Stands still unless told otherwise.</summary>
+    private sealed class FrozenClock(UInt64 At = Microseconds) : TimeProvider
     {
-        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddTicks((Int64) Microseconds * 10);
+        public UInt64 Now { get; set; } = At;
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddTicks((Int64) Now * 10);
     }
 
     #region (private class) Watched(StampsSeconds, Clock)
@@ -103,15 +108,15 @@ public class SeccTimeTests
 
     #region (private static) Run(StampsSeconds = false, Meter = null)
 
-    private static async Task<(Watched Station, Evcc20Dc Vehicle)> Run(Boolean StampsSeconds = false, SigningMeter? Meter = null)
+    private static async Task<(Watched Station, Evcc20Dc Vehicle)> Run(Boolean StampsSeconds = false, SigningMeter? Meter = null,
+                                                                          UInt64 StationAt = Microseconds, UInt64 CarAt = Microseconds)
     {
 
-        var clock                    = new FrozenClock();
         var (vehicleEnd, stationEnd) = InMemoryStream.Pair();
         using var timeout            = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 
-        var station = new Watched(StampsSeconds, clock) { InstalledMeter = Meter };
-        var vehicle = new Evcc20Dc(vehicleEnd, clock, new NoDelay(), TimeSpan.FromSeconds(5)) { RequestMeterInfo = Meter is not null };
+        var station = new Watched(StampsSeconds, new FrozenClock(StationAt)) { InstalledMeter = Meter };
+        var vehicle = new Evcc20Dc(vehicleEnd, new FrozenClock(CarAt), new NoDelay(), TimeSpan.FromSeconds(5)) { RequestMeterInfo = Meter is not null };
         var running = station.RunAsync(stationEnd, timeout.Token);
 
         await vehicle.RunAsync(timeout.Token);
@@ -204,6 +209,134 @@ public class SeccTimeTests
                                             (Int64) reading.MeterTimestamp!.Value, reading.MeterSignature!), Is.True);
             Assert.That(vehicle.StationReadings.Last().MeterTime,   Is.EqualTo(new FrozenClock().GetUtcNow()));
         });
+
+    }
+
+    #endregion
+
+    #region TheCarStampsInTheStationsTime(StationAt, CarAt, Opening)
+
+    /// <summary>
+    /// The first message is the car's guess ([V2G20-1535]), every later one is in the station's time
+    /// ([V2G20-1534], [V2G20-1536]), also when that is behind the guess ([V2G20-1538]).
+    /// </summary>
+    [TestCase(SwitchedOn,                   Microseconds,        Microseconds, TestName = "a station that counts from its own start")]
+    [TestCase(Microseconds + 3_600_000_000, Microseconds,        Microseconds, TestName = "a station an hour ahead")]
+    [TestCase(Microseconds,                 5_000_000UL,         0UL,          TestName = "a car whose clock was never set")]
+    [TestCase(SwitchedOn,                   0UL,                 0UL,          TestName = "neither knows the time")]
+    public async Task TheCarStampsInTheStationsTime(UInt64 StationAt, UInt64 CarAt, UInt64 Opening)
+    {
+
+        var (station, vehicle) = await Run(StationAt: StationAt, CarAt: CarAt);
+        var later              = station.CarStamps.Skip(1).ToArray();
+
+        Assert.Multiple(() => {
+
+            Assert.That(station.CarStamps[0], Is.EqualTo(Opening));
+            Assert.That(later,                Is.EqualTo(Enumerable.Range(1, later.Length).Select(i => StationAt + (UInt64) i)));
+
+            Assert.That(station.PowerOn!.EVPowerProfile!.TimeAnchor, Is.EqualTo(StationAt / 1_000_000 * 1_000_000));
+
+            // The comparison is still between the two clocks, not between the station's and our copy of it.
+            Assert.That(vehicle.StationClock.Last!.Value.Offset.TotalSeconds,
+                        Is.EqualTo(((Double) StationAt - CarAt) / 1_000_000).Within(0.001));
+
+        });
+
+    }
+
+    #endregion
+
+    #region TheStationsTimeRunsOnWithTheCarsClock()
+
+    [Test]
+    public void TheStationsTimeRunsOnWithTheCarsClock()
+    {
+
+        var clock   = new FrozenClock();
+        var context = new SessionContext(clock);
+
+        context.ToOpeningHeader();
+        context.Synchronize(SwitchedOn, clock.GetUtcNow(), joined: false);
+        clock.Now  += 2_000_000;
+
+        Assert.That(context.ToDcHeader().TimeStamp, Is.EqualTo(SwitchedOn + 2_000_000));
+
+        // The car's own clock is corrected backwards, beyond the station's start: never earlier, never negative.
+        clock.Now  -= 60_000_000;
+
+        Assert.That(context.ToDcHeader().TimeStamp, Is.EqualTo(SwitchedOn + 2_000_001));
+
+    }
+
+    #endregion
+
+    #region AStampThatIsNoTimeLeavesTheCarOnItsOwnClock()
+
+    [Test]
+    public void AStampThatIsNoTimeLeavesTheCarOnItsOwnClock()
+    {
+
+        var clock   = new FrozenClock();
+        var context = new SessionContext(clock);
+
+        context.ToOpeningHeader();
+        context.Synchronize(UInt64.MaxValue, clock.GetUtcNow(), joined: false);
+
+        Assert.Multiple(() => {
+            Assert.That(context.SeccOffset,                 Is.Null);
+            Assert.That(context.ToCommonHeader().TimeStamp, Is.EqualTo(Microseconds + 1));
+        });
+
+    }
+
+    #endregion
+
+    #region AResumedSessionOpensInTheStationsTime(Joined, Next)
+
+    /// <summary>
+    /// The paused session knew the offset, so the first stamp is SECC time already. Joined, the stamps do not go
+    /// back even if the clocks drifted apart; a new session may.
+    /// </summary>
+    [TestCase(true,  SwitchedOn + 1)]
+    [TestCase(false, SwitchedOn - 1_000 + 1)]
+    public async Task AResumedSessionOpensInTheStationsTime(Boolean Joined, UInt64 Next)
+    {
+
+        var (_, paused) = await Run(StationAt: SwitchedOn);
+        var clock       = new FrozenClock();
+        var context     = new SessionContext(clock) { SeccOffset = paused.PausedSession.SeccOffset };
+
+        Assert.That(context.ToOpeningHeader().TimeStamp, Is.EqualTo(SwitchedOn));
+
+        context.Synchronize(SwitchedOn - 1_000, clock.GetUtcNow(), Joined);   // the station's clock is slower
+
+        Assert.That(context.ToCommonHeader().TimeStamp, Is.EqualTo(Next));
+
+    }
+
+    #endregion
+
+    #region TheOffsetTravelsWithThePausedSession()
+
+    [Test]
+    public async Task TheOffsetTravelsWithThePausedSession()
+    {
+
+        var (_, paused)              = await Run(StationAt: SwitchedOn);
+        var (vehicleEnd, stationEnd) = InMemoryStream.Pair();
+        using var timeout            = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+
+        var station = new Watched(false, new FrozenClock(SwitchedOn + 60_000_000));
+        var vehicle = new Evcc20Dc(vehicleEnd, new FrozenClock(Microseconds + 60_000_000), new NoDelay(), TimeSpan.FromSeconds(5));
+        vehicle.ResumeFrom(paused.PausedSession);
+        var running = station.RunAsync(stationEnd, timeout.Token);
+
+        await vehicle.RunAsync(timeout.Token);
+        vehicleEnd.Dispose();
+        await running;
+
+        Assert.That(station.CarStamps[0], Is.EqualTo(SwitchedOn + 60_000_000));
 
     }
 

@@ -383,8 +383,9 @@ namespace cloud.charging.open.protocols.ISO15118.EVCC
                     Console.WriteLine("  CertificateInstallation: a contract certificate was issued and its private " +
                                       "key unwrapped — the ECDH/AES-GCM round trip closed.");
                 else if (args.OemCertPath is not null)
-                    Console.WriteLine("  CertificateInstallation: not completed — the station either did not offer " +
-                                      "the service or refused the request.");
+                    Console.WriteLine(evcc.CertInstallResponseCode is { } said
+                                          ? $"  CertificateInstallation: no contract — the station answered {said} after {evcc.CertInstallRequests} request(s)."
+                                          : "  CertificateInstallation: not asked — the station does not offer the service.");
                 if (evcc.Tariff is { } t20)
                     Console.WriteLine($"-20 AbsolutePriceSchedule: signature {(t20.SignaturePresent ? "present" : "absent")}, " +
                                       $"digest {(t20.DigestOk ? "OK" : "FAIL")}, ECDSA-P521/SHA-512 {(t20.SignatureOk ? "OK" : "FAIL/unverified")}.");

@@ -75,7 +75,7 @@ public class TransparencyTests
         var received  = sent + TimeSpan.FromMilliseconds(200);
 
         // The peer read 12:00:00.9 and stamped 12:00:00: nothing is wrong with either clock.
-        var sample    = new ClockSample(sent, received, sent);
+        var sample    = new ClockSample(sent, received, sent, TimeSpan.FromSeconds(1));
 
         Assert.Multiple(() => {
             Assert.That(sample.Offset,                 Is.EqualTo(TimeSpan.FromMilliseconds(400)));

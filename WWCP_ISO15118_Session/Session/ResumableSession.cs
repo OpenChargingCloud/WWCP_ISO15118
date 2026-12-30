@@ -45,6 +45,10 @@ namespace cloud.charging.open.protocols.ISO15118.Session
     /// What a `-2` station had offered and the car had selected, so the resumed session can be given the same
     /// again (`[V2G2-741]`). Null for `-20`, for a car, and where only the id is known.
     /// </param>
+    /// <param name="SeccOffset">
+    /// How far the station's clock was ahead of the car's, `-20` only: the car opens the resumed session in SECC
+    /// time with it, because there its stamps may not go back again (`[V2G20-1538]` exempts new sessions).
+    /// </param>
     /// <remarks>
     /// These travel together because they are only meaningful together, and because keeping them apart
     /// is how the session id came to be offered without anything to authenticate it — the defect this type
@@ -52,6 +56,7 @@ namespace cloud.charging.open.protocols.ISO15118.Session
     /// </remarks>
     public sealed record ResumableSession(byte[] SessionId, byte[]? Binding, ushort EnergyServiceId,
                                           Double DeliveredWh = 0,
-                                          Iso2ResumeTerms? Iso2Terms = null);
+                                          Iso2ResumeTerms? Iso2Terms = null,
+                                          TimeSpan? SeccOffset = null);
 
 }

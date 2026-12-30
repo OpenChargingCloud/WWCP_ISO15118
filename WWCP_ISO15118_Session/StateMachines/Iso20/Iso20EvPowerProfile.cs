@@ -89,8 +89,8 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
         /// Builds the profile for <c>PowerDeliveryReq(Start)</c>.
         /// </summary>
         /// <param name="scheduleRes">The station's last <c>ScheduleExchangeRes</c>.</param>
-        /// <param name="seccTimeSeconds">SECC time now, in seconds: the <c>TimeStamp</c> of the station's
-        /// latest response.</param>
+        /// <param name="seccTimeSeconds">SECC time now, in whole seconds: the <c>TimeStamp</c> of the station's
+        /// latest response, which itself is in microseconds.</param>
         /// <param name="dynamic">Whether this session runs in Dynamic control mode.</param>
         /// <param name="dischargeW">The power the car gives back, as a magnitude, when it discharges in a
         /// Scheduled session whose tuple carries a <c>DischargingSchedule</c>; null when it charges.</param>

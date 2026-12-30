@@ -142,6 +142,15 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
         /// a response whose digest does not hold is not signed for what it carries.</summary>
         public bool InstalledContractSignatureOk { get; private set; }
 
+        /// <summary>What the station's last <c>CertificateInstallationRes</c> said, or null when the exchange
+        /// never ran. A <c>WARNING_*</c> means it had no contract for this car, and everything called
+        /// <c>Installed…</c> stays null.</summary>
+        public ResponseCode? CertInstallResponseCode { get; private set; }
+
+        /// <summary>How many <c>CertificateInstallationReq</c> it took: more than one when the station had to
+        /// wait for its backend.</summary>
+        public int CertInstallRequests { get; private set; }
+
         /// <summary>How to end the session: <c>Terminate</c> (default) or <c>Pause</c> — after a pause the
         /// caller reconnects and resumes via <see cref="ResumeSessionId"/>.</summary>
         public ChargingSession StopMode { get; set; } = ChargingSession.Terminate;
@@ -1056,6 +1065,25 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
         /// response's CPS signature over the <c>SignedInstallationData</c> fragment and ECDH-unwraps the
         /// issued contract private key.
         /// </summary>
+        /// <remarks>
+        /// <para>
+        /// The station does not make the contract. It forwards the request to a backend and answers
+        /// <c>Ongoing</c> until that has delivered, and the car repeats its request meanwhile
+        /// ([V2G20-1578]): the same body under the same signature, with the header's TimeStamp moving on as
+        /// in every message ([V2G20-1537]). What an <c>Ongoing</c> answer carries besides is filler for the
+        /// mandatory fields. Until 2026-12-30 this car asked once and read that filler as its contract,
+        /// which ended the session at any station with a real backend; EVerest's was the first it met.
+        /// </para>
+        /// <para>
+        /// A <c>WARNING_*</c> means there is no contract to be had, and nothing else in the answer counts
+        /// ([V2G20-1580]): the car goes on to authorize with what it has. <c>WARNING_eMSPUnknown</c> would
+        /// also allow asking again without <c>PrioritizedEMAIDs</c>, but this car sends none.
+        /// </para>
+        /// <para>
+        /// It asks for one contract, so <c>RemainingContractCertificateChains</c> does not bring it back:
+        /// at the number it named, a car stops asking ([V2G20-2571]).
+        /// </para>
+        /// </remarks>
         private async Task RunCertificateInstallationAsync(CertInstallEvccOptions oem, CancellationToken ct)
         {
             var chain = new SignedCertificateChainType("id1", oem.OemCertificate,
@@ -1066,13 +1094,30 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
                 throw EncodeFailed();
             var signature = XmlDsigInteropSign.Sign("id1", fragment.AsSpan(0, fragmentLength), oem.OemSignKey, oem.Suite);
 
-            var res = await Exchange<CertificateInstallationRes>(MessageSet.Iso20CommonMessages,
-                dest => new CertificateInstallationReq(SessionCtx.ToCommonHeader() with { Signature = signature },
-                    chain,
-                    new ListOfRootCertificateIDsType(new[] { new X509IssuerSerialType("CN=V2GRootCA (dev)", 1) }),
-                    MaximumContractCertificateChains: 1,
-                    PrioritizedEMAIDs: null).TryEncode(dest, out int n) ? n : throw EncodeFailed(), ct,
-                SlowMsgTimeout);
+            var guard = new OngoingGuard(clock, OngoingTimeout, "CertificateInstallation");
+            CertificateInstallationRes res;
+            while (true)
+            {
+                CertInstallRequests++;
+                res = await Exchange<CertificateInstallationRes>(MessageSet.Iso20CommonMessages,
+                    dest => new CertificateInstallationReq(SessionCtx.ToCommonHeader() with { Signature = signature },
+                        chain,
+                        new ListOfRootCertificateIDsType(new[] { new X509IssuerSerialType("CN=V2GRootCA (dev)", 1) }),
+                        MaximumContractCertificateChains: 1,
+                        PrioritizedEMAIDs: null).TryEncode(dest, out int n) ? n : throw EncodeFailed(), ct,
+                    SlowMsgTimeout);
+                CertInstallResponseCode = res.ResponseCode;
+
+                if (res.EVSEProcessing == Processing.Finished)
+                    break;
+
+                guard.Tick();
+                await pollDelay.Wait(PollInterval, ct);
+            }
+
+            // The families are contiguous in the schema and FAILED_* has already ended the session.
+            if (res.ResponseCode >= ResponseCode.WARNING_AuthorizationSelectionInvalid)
+                return;
 
             // Verify the CPS signature over the SignedInstallationData fragment (P-521/SHA-512), then
             // unwrap the contract key.

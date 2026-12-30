@@ -97,10 +97,11 @@ public class OfferedScheduleAnchorTests
         var tuple = offer.Scheduled_SEResControlMode!.ScheduleTuple.Single();
 
         Assert.Multiple(() => {
-            Assert.That(offer.Header.TimeStamp, Is.EqualTo(Now), "the response states SECC time");
+            // The clock stands still here, so each message is stamped one microsecond after the one before.
+            Assert.That(offer.Header.TimeStamp, Is.InRange(Now * 1_000_000, Now * 1_000_000 + 1_000), "[V2G20-1534]: microseconds");
             Assert.That(tuple.ChargingSchedule.PowerSchedule.TimeAnchor,        Is.EqualTo(Now * 1_000),
                         "Table 112: a PowerSchedule's TimeAnchor is in milliseconds");
-            Assert.That(tuple.ChargingSchedule.PriceLevelSchedule!.TimeAnchor,  Is.EqualTo(Now * 1_000_000),
+            Assert.That(tuple.ChargingSchedule.PriceLevelSchedule!.TimeAnchor,  Is.EqualTo(offer.Header.TimeStamp),
                         "Table 156: a PriceLevelSchedule's TimeAnchor is in microseconds");
         });
 

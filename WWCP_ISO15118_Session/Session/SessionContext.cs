@@ -54,7 +54,15 @@ namespace cloud.charging.open.protocols.ISO15118.Session
 
         private byte[] OutgoingId => SendSessionIdOverride ?? SessionId;
 
-        private ulong NextTimeStamp() => (ulong)clock.GetUtcNow().ToUnixTimeSeconds();
+        private ulong _lastTimeStamp;
+
+        /// <summary>
+        /// The stamp for the next message: now, in microseconds ([V2G20-1534]), and always later than the one
+        /// before ([V2G20-1537]), also when the clock stands still or is set back. So one header is one
+        /// message; build none just to look at it.
+        /// </summary>
+        private ulong NextTimeStamp()
+            => _lastTimeStamp = Math.Max(SeccTime.Microseconds(clock.GetUtcNow()), _lastTimeStamp + 1);
 
         public CommonHeader ToCommonHeader() => new(OutgoingId, NextTimeStamp(), Signature: null);
         public DcHeader ToDcHeader() => new(OutgoingId, NextTimeStamp(), Signature: null);

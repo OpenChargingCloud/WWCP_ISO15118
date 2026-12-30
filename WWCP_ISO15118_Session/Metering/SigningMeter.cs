@@ -129,12 +129,14 @@ public sealed class SigningMeter
     /// <summary>Watt-hours discharged so far.</summary>
     private ulong dischargedWh;
 
-    /// <summary>The current reading and the moment it was taken.</summary>
+    /// <summary>The current reading and the moment it was taken, in seconds: what -2's <c>TMeter</c>
+    /// carries.</summary>
     public (ulong Wh, long Timestamp) Read() => (energyWh, clock.GetUtcNow().ToUnixTimeSeconds());
 
-    /// <summary>Both registers and the moment they were read: what a bidirectional session reports.</summary>
-    public (ulong ChargedWh, ulong DischargedWh, long Timestamp) ReadBoth()
-        => (energyWh, dischargedWh, clock.GetUtcNow().ToUnixTimeSeconds());
+    /// <summary>Both registers and the moment they were read, in microseconds: what -20's
+    /// <c>MeterTimestamp</c> carries.</summary>
+    public (ulong ChargedWh, ulong DischargedWh, long Microseconds) ReadBoth()
+        => (energyWh, dischargedWh, (long) Session.SeccTime.Microseconds(clock.GetUtcNow()));
 
     /// <summary>
     /// Signs a reading for one session, returning the 64 raw bytes the field takes.

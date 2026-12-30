@@ -22,28 +22,30 @@ namespace cloud.charging.open.protocols.ISO15118.Metering;
 /// </summary>
 /// <param name="Sent">This side's clock when the request left.</param>
 /// <param name="Received">This side's clock when the answer arrived.</param>
-/// <param name="Peer">The whole second the peer stamped.</param>
+/// <param name="Peer">The moment the peer stamped.</param>
+/// <param name="Resolution">How finely it stamps: a microsecond in -20, a second in -2.</param>
 /// <remarks>
 /// <para>
-/// <b>The peer stamps whole seconds</b> — ISO 15118-20's header <c>TimeStamp</c>, <c>MeterTimestamp</c>
-/// and -2's <c>TMeter</c> are all unix seconds — so the instant it read its clock lies somewhere in
-/// <c>[Peer, Peer + 1 s)</c>, and somewhere between <see cref="Sent"/> and <see cref="Received"/> on
-/// this side. <see cref="Offset"/> compares the two midpoints and <see cref="Uncertainty"/> is the sum
-/// of the two half-widths. Reporting an offset without it would call a station half a second fast for
-/// no better reason than where its second happened to tick.
+/// <b>A stamp hides something.</b> -2's <c>TMeter</c> is in whole seconds, and so are the -20 stamps of
+/// several stations that should send microseconds (<see cref="Session.SeccTime.Read"/>). The instant the
+/// peer read its clock lies somewhere in <c>[Peer, Peer + Resolution)</c>, and somewhere between
+/// <see cref="Sent"/> and <see cref="Received"/> on this side. <see cref="Offset"/> compares the two
+/// midpoints and <see cref="Uncertainty"/> is the sum of the two half-widths. Reporting an offset without
+/// it would call a station half a second fast for no better reason than where its second happened to tick.
 /// </para>
 /// </remarks>
-public readonly record struct ClockSample(DateTimeOffset Sent, DateTimeOffset Received, DateTimeOffset Peer)
+public readonly record struct ClockSample(DateTimeOffset Sent, DateTimeOffset Received, DateTimeOffset Peer,
+                                          TimeSpan Resolution)
 {
 
     /// <summary>How long the exchange took on this side's clock.</summary>
     public TimeSpan RoundTrip => Received - Sent;
 
     /// <summary>Peer clock minus this side's clock: positive when the peer is ahead.</summary>
-    public TimeSpan Offset => Peer + TimeSpan.FromSeconds(0.5) - (Sent + RoundTrip / 2);
+    public TimeSpan Offset => Peer + Resolution / 2 - (Sent + RoundTrip / 2);
 
     /// <summary>How far off <see cref="Offset"/> can be without either clock being wrong.</summary>
-    public TimeSpan Uncertainty => TimeSpan.FromSeconds(0.5) + RoundTrip / 2;
+    public TimeSpan Uncertainty => Resolution / 2 + RoundTrip / 2;
 
 }
 
@@ -103,18 +105,34 @@ public sealed class ClockComparison
                            drift.Duration() > first.Uncertainty + last.Uncertainty;
 
     /// <summary>
-    /// Records one timestamp of the peer. Returns the sample, or null when the value is no time.
+    /// Records one timestamp of the peer in whole seconds, as -2 has them. Returns the sample, or null
+    /// when the value is no time.
     /// </summary>
     public ClockSample? Note(DateTimeOffset sent, DateTimeOffset received, ulong peerUnixSeconds)
+        => peerUnixSeconds > MaxUnixSeconds
+               ? NoteUnreadable()
+               : Note(new ClockSample(sent, received, DateTimeOffset.FromUnixTimeSeconds((long) peerUnixSeconds),
+                                      TimeSpan.FromSeconds(1)));
+
+    /// <summary>
+    /// Records one -20 timestamp of the peer, in microseconds and as finely as the peer states them. Returns
+    /// the sample, or null when the value is no time.
+    /// </summary>
+    public ClockSample? NoteMicroseconds(DateTimeOffset sent, DateTimeOffset received, ulong peerMicroseconds,
+                                         TimeSpan resolution)
+        => peerMicroseconds / Session.SeccTime.MicrosecondsPerSecond > MaxUnixSeconds
+               ? NoteUnreadable()
+               : Note(new ClockSample(sent, received, DateTimeOffset.UnixEpoch.AddTicks((long) peerMicroseconds * TimeSpan.TicksPerMicrosecond),
+                                      resolution));
+
+    private ClockSample? NoteUnreadable()
     {
+        Unreadable++;
+        return null;
+    }
 
-        if (peerUnixSeconds > MaxUnixSeconds)
-        {
-            Unreadable++;
-            return null;
-        }
-
-        var sample = new ClockSample(sent, received, DateTimeOffset.FromUnixTimeSeconds((long) peerUnixSeconds));
+    private ClockSample Note(ClockSample sample)
+    {
 
         First ??= sample;
         Last    = sample;

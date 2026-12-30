@@ -470,9 +470,13 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
                                           UInt64? dischargedWh = null)
         {
 
-            var meterTime = meterTimestamp is { } stamp
-                                ? MeterClock.Note(_lastSent, _lastReceived, stamp)?.Peer
-                                : null;
+            DateTimeOffset? meterTime = null;
+
+            if (meterTimestamp is { } stamp)
+            {
+                var (at, resolution) = SeccTime.Read(stamp, SeccTime.Microseconds(_lastReceived));
+                meterTime = MeterClock.NoteMicroseconds(_lastSent, _lastReceived, at, resolution)?.Peer;
+            }
 
             var reading   = new Metering.StationReading(Meter.Samples, meterId, stationWh, Meter.Energy, signed, meterTime,
                                                          dischargedWh);
@@ -1289,12 +1293,14 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
             _lastSent     = start;
             _lastReceived = received;
 
-            if (TimeStampOf(message) is { } seccTime)
+            if (TimeStampOf(message) is { } stamp)
             {
+
+                var (seccTime, resolution) = SeccTime.Read(stamp, SeccTime.Microseconds(received));
 
                 SeccTimeStamp = seccTime;
 
-                if (StationClock.Note(start, received, seccTime) is { } clockSample)
+                if (StationClock.NoteMicroseconds(start, received, seccTime, resolution) is { } clockSample)
                     OnStationClock?.Invoke(clockSample);
 
             }
@@ -1562,7 +1568,9 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
         private EVPowerProfileType BuildEvPowerProfile(ScheduleExchangeRes scheduleRes)
         {
 
-            var now         = SeccTimeStamp ?? (ulong) clock.GetUtcNow().ToUnixTimeSeconds();
+            // Whole seconds, because the entries count in seconds: a profile that starts between two of them
+            // would run on past the end of the offered slot ([V2G20-1559]).
+            var now         = (SeccTimeStamp ?? SeccTime.Microseconds(clock.GetUtcNow())) / SeccTime.MicrosecondsPerSecond;
             var discharging = PreferDynamicControlMode || !BidirectionalService
                                   ? null
                                   : scheduleRes.Scheduled_SEResControlMode?.ScheduleTuple.FirstOrDefault()?.DischargingSchedule;
@@ -1580,7 +1588,8 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
         }
 
         /// <summary>
-        /// SECC time as the station last stated it: the <c>TimeStamp</c> of its latest response, in seconds.
+        /// SECC time as the station last stated it: the <c>TimeStamp</c> of its latest response, in
+        /// microseconds, also from a station that stamps seconds (<see cref="SeccTime.Read"/>).
         /// Null until the first response.
         /// </summary>
         /// <remarks>

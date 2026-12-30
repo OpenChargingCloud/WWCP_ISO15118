@@ -250,7 +250,8 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
             _lastReading = MeasureNow();
 
             _backend?.Sample(_lastReading?.Wh ?? _deliveredWh,
-                             (long) (_lastReading?.Timestamp ?? (ulong) clock.GetUtcNow().ToUnixTimeSeconds()),
+                             (long) ((_lastReading?.Timestamp ?? SeccTime.Microseconds(clock.GetUtcNow()))
+                                         / SeccTime.MicrosecondsPerSecond),
                              _lastReading is { } r ? Convert.ToHexString(r.Signature).ToLowerInvariant() : null,
                              MeterPublicKeyHex(),
                              _lastReading?.DischargedWh ?? (BidirectionalServiceSelected ? (ulong?) _dischargedWh : null));
@@ -297,16 +298,13 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
             if (InstalledMeter is null)
                 return null;
 
-            if (BidirectionalServiceSelected)
-            {
-                var (charged, discharged, at) = InstalledMeter.ReadBoth();
-                return (InstalledMeter.MeterId, charged, discharged, (ulong) at,
-                        InstalledMeter.Sign(20, SessionId, charged, discharged, at));
-            }
+            var (charged, discharged, at) = InstalledMeter.ReadBoth();
 
-            var (wh, timestamp) = InstalledMeter.Read();
-            return (InstalledMeter.MeterId, wh, null, (ulong) timestamp,
-                    InstalledMeter.Sign(20, SessionId, wh, timestamp));
+            return BidirectionalServiceSelected
+                       ? (InstalledMeter.MeterId, charged, discharged, (ulong) at,
+                          InstalledMeter.Sign(20, SessionId, charged, discharged, at))
+                       : (InstalledMeter.MeterId, charged, null, (ulong) at,
+                          InstalledMeter.Sign(20, SessionId, charged, at));
         }
 
         /// <summary>When set, the SECC requests a <b>service renegotiation</b> once: the first charge-loop
@@ -1609,9 +1607,9 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
             // and an AbsolutePriceSchedule's in microseconds (Tables 156, 143). [V2G20-2163] wants the price
             // anchor at the present or in the near past, which the present satisfies.
             var header = SessionCtx.ToCommonHeader();
-            var nowS   = header.TimeStamp;
+            var now    = header.TimeStamp;      // in microseconds
 
-            var powerSchedule = new PowerScheduleType(TimeAnchor: nowS * 1_000, AvailableEnergy: null, PowerTolerance: null,
+            var powerSchedule = new PowerScheduleType(TimeAnchor: now / 1_000, AvailableEnergy: null, PowerTolerance: null,
                 new PowerScheduleEntryListType(new[] { new PowerScheduleEntryType(Duration: 3600, Power: new RationalNumberType(0, 100), null, null) }));
 
             // A ChargingSchedule must carry a price schedule (either PriceLevel or AbsolutePrice) — a live
@@ -1620,21 +1618,21 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
             ChargingScheduleType chargingSchedule;
             if (TariffSignKey is null)
             {
-                var priceLevelSchedule = new PriceLevelScheduleType(Id: null, TimeAnchor: nowS * 1_000_000, PriceScheduleID: 1,
+                var priceLevelSchedule = new PriceLevelScheduleType(Id: null, TimeAnchor: now, PriceScheduleID: 1,
                     PriceScheduleDescription: null, NumberOfPriceLevels: 1,
                     new PriceLevelScheduleEntryListType(new[] { new PriceLevelScheduleEntryType(Duration: 3600, PriceLevel: 0) }));
                 chargingSchedule = new ChargingScheduleType(powerSchedule, AbsolutePriceSchedule: null, priceLevelSchedule);
             }
             else
             {
-                var priceSchedule = AbsolutePriceSchedule(timeAnchorMicroseconds: nowS * 1_000_000);
+                var priceSchedule = AbsolutePriceSchedule(timeAnchorMicroseconds: now);
                 chargingSchedule = new ChargingScheduleType(powerSchedule, priceSchedule, PriceLevelSchedule: null);
                 header = header with { Signature = SignPriceSchedule(priceSchedule) };
             }
 
             var scheduleTuple = new ScheduleTupleType(ScheduleTupleID: 1,
                 ChargingSchedule: chargingSchedule,
-                DischargingSchedule: DischargingSchedule(nowS));
+                DischargingSchedule: DischargingSchedule(now));
             DischargingScheduleOffered = scheduleTuple.DischargingSchedule is not null;
 
             return new(header, ResponseCode.OK, Processing.Finished, GoToPause: false,
@@ -1644,7 +1642,7 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
 
         /// <summary>
         /// The <c>DischargingSchedule</c> of the offered tuple: one hour at minus
-        /// <see cref="ScheduledDischargeLimitW"/> from <paramref name="nowS"/>, or null when this station
+        /// <see cref="ScheduledDischargeLimitW"/> from <paramref name="now"/> (microseconds), or null when this station
         /// offers no discharge or the selected service is not bidirectional.
         /// </summary>
         /// <remarks>
@@ -1663,18 +1661,18 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
         /// covers.
         /// </para>
         /// </remarks>
-        private ChargingScheduleType? DischargingSchedule(ulong nowS)
+        private ChargingScheduleType? DischargingSchedule(ulong now)
         {
 
             if (!BidirectionalServiceSelected || ScheduledDischargeLimitW is not { } limit || limit <= 0)
                 return null;
 
             return new ChargingScheduleType(
-                new PowerScheduleType(TimeAnchor: nowS * 1_000, AvailableEnergy: null, PowerTolerance: null,
+                new PowerScheduleType(TimeAnchor: now / 1_000, AvailableEnergy: null, PowerTolerance: null,
                     new PowerScheduleEntryListType(new[] {
                         new PowerScheduleEntryType(Duration: 3600, Power: Iso20EvPowerProfile.TowardZero(-limit), null, null) })),
                 AbsolutePriceSchedule: null,
-                new PriceLevelScheduleType(Id: null, TimeAnchor: nowS * 1_000_000, PriceScheduleID: 2,
+                new PriceLevelScheduleType(Id: null, TimeAnchor: now, PriceScheduleID: 2,
                     PriceScheduleDescription: null, NumberOfPriceLevels: 1,
                     new PriceLevelScheduleEntryListType(new[] { new PriceLevelScheduleEntryType(Duration: 3600, PriceLevel: 0) })));
 

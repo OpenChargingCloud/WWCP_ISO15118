@@ -54,9 +54,14 @@ namespace cloud.charging.open.protocols.ISO15118.Metering;
 /// meterIdLength         1 byte
 /// meterId               n bytes  UTF-8
 /// reading               8 bytes  big-endian, Wh
-/// timestamp             8 bytes  big-endian, unix seconds; 0 when absent
+/// timestamp             8 bytes  big-endian, the value of the field; 0 when absent
 /// </code>
 ///
+/// <para>
+/// <b>The timestamp is signed as it stands on the wire</b>, so a verifier never converts: seconds in -2's
+/// <c>TMeter</c>, microseconds in -20's <c>MeterTimestamp</c>. Our -20 station sent and signed seconds there until
+/// 2026-12-30; such a reading still verifies.
+/// </para>
 /// <para>
 /// Three properties are deliberate. The <b>domain separator</b> stops a signature over the same
 /// numbers in some other context being replayed in as a meter reading. The <b>session id</b> binds
@@ -77,7 +82,7 @@ namespace cloud.charging.open.protocols.ISO15118.Metering;
 /// meterId               n bytes  UTF-8
 /// reading               8 bytes  big-endian, Wh charged (ChargedEnergyReadingWh)
 /// discharged            8 bytes  big-endian, Wh discharged (BPT_DischargedEnergyReadingWh)
-/// timestamp             8 bytes  big-endian, unix seconds; 0 when absent
+/// timestamp             8 bytes  big-endian, the value of the field; 0 when absent
 /// </code>
 ///
 /// <para>
@@ -104,7 +109,8 @@ public static class MeterSigningPayload
     /// <param name="protocol">2 or 20 — the two encodings differ, so a reading cannot cross over.</param>
     /// <param name="sessionId">The V2G session id, exactly as it appears in the header.</param>
     /// <param name="reading">Energy in Wh: <c>MeterReading</c> (-2) or <c>ChargedEnergyReadingWh</c> (-20).</param>
-    /// <param name="timestamp">Unix seconds, or null — <c>TMeter</c> (-2) or <c>MeterTimestamp</c> (-20).</param>
+    /// <param name="timestamp">The field's own value, or null — <c>TMeter</c> (-2, seconds) or
+    /// <c>MeterTimestamp</c> (-20, microseconds).</param>
     public static byte[] Build(int protocol, ReadOnlySpan<byte> sessionId, string meterId,
                                ulong reading, long? timestamp)
         => Build(protocol, sessionId, meterId, reading, discharged: null, timestamp);

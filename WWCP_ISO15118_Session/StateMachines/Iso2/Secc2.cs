@@ -318,8 +318,8 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
         private bool CertificateServiceOffered =>
             OfferCertificateService && OfferedPaymentOptions().Contains(PaymentOption.Contract);
 
-        /// <summary>Whether the EV took the certificate service up in its PaymentServiceSelection. With external
-        /// payment that leads nowhere: the next request is AuthorizationReq ([V2G2-551]).</summary>
+        /// <summary>Whether the EV took the certificate service up in its PaymentServiceSelection. Recorded only:
+        /// what it may ask for next depends on the payment option ([V2G2-551]).</summary>
         public bool CertificateServiceSelected { get; private set; }
 
         /// <summary>
@@ -441,9 +441,9 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
                 (ServiceDetail(r), Phase.PaymentSelection),
 
             // Contract (Plug & Charge) inserts the PaymentDetails exchange before Authorization;
-            // ExternalPayment (EIM) goes straight to Authorization, whatever else was selected. A Contract
-            // car that also took up the certificate service provisions first — it has no contract to
-            // present until it has.
+            // ExternalPayment (EIM) goes straight to Authorization, whatever else was selected. Where this
+            // station issues contracts, a Contract car may ask for one first — it has none to present until
+            // it has.
             (Phase.PaymentSelection, PaymentServiceSelectionReqType r) =>
                 PaymentSelection(r),
 
@@ -456,9 +456,9 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
             (Phase.CertificateProvisioning, CertificateUpdateReqType r) =>
                 (CertificateUpdate(r), Phase.PaymentDetails),
 
-            // A car that asked for the service and then changed its mind is not out of sequence: the
-            // service is an offer, not an obligation ([V2G2-680] makes the exchange optional even once
-            // selected). Let it carry on with the contract it already had.
+            // A car that asked for no contract is not out of sequence, whether it selected the service or
+            // not: the service is an offer, not an obligation ([V2G2-680] makes the exchange optional even
+            // once selected). Let it carry on with the contract it already had.
             (Phase.CertificateProvisioning, PaymentDetailsReqType r) =>
                 (PaymentDetails(r), Phase.Authorization),
 
@@ -730,9 +730,11 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
             CertificateParameterSetSelected = certificateEntry?.ParameterSetID;
 
             return (new PaymentServiceSelectionResType(ResponseCode.OK),
-                    !_contract                 ? Phase.Authorization
-                  : CertificateServiceSelected ? Phase.CertificateProvisioning
-                                               : Phase.PaymentDetails);
+                    !_contract                ? Phase.Authorization
+                  // Whether the car selected the service makes no difference: [V2G2-551] allows the request
+                  // after any selection of Contract. ISO 15118-4 tests it with the charge service alone.
+                  : CertificateServiceOffered ? Phase.CertificateProvisioning
+                                              : Phase.PaymentDetails);
 
         }
 

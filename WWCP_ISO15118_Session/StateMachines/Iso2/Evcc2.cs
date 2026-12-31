@@ -131,6 +131,10 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
         /// </remarks>
         public short? CertificateParameterSetId { get; set; }
 
+        /// <summary>The parameter sets the station named for its certificate service, or null if this car did
+        /// not ask: it wants no contract, or was offered no way to pay by one or to have one issued.</summary>
+        public IReadOnlyList<short>? CertificateParameterSetsOffered { get; private set; }
+
         /// <summary>The contract certificate (DER) installed via the provisioning exchange, once received —
         /// with <see cref="InstalledContractKey"/> proving the ECDH unwrap round-tripped.</summary>
         public byte[]? InstalledContractCertificate { get; private set; }
@@ -439,28 +443,15 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
             ushort chargeServiceId = discovery.ChargeService?.ServiceID
                 ?? throw new SessionAborted("ServiceDiscovery: the station advertised no ChargeService.");
 
-            // Contract provisioning is a value-added service in -2: it has to be found in the station's
-            // ServiceList and then *selected* by id, where -20 needs only a flag in AuthorizationSetupRes.
-            var certificateService = CertInstallRequest is null
-                                         ? null
-                                         : discovery.ServiceList?.Service
-                                                    .FirstOrDefault(s => s.ServiceCategory == ServiceCategory.ContractCertificate);
-
-            var paymentOption = SelectPaymentOption(discovery, canProvision: certificateService is not null);
-            bool contract     = paymentOption == PaymentOption.Contract;
-
-            // Only a session that pays by contract installs one: after an external payment the next request
-            // is AuthorizationReq and nothing else ([V2G2-551]).
-            if (!contract)
-                certificateService = null;
+            var certificateService = await AskForCertificateService(discovery, ct);
+            var paymentOption      = SelectPaymentOption(discovery, canProvision: certificateService is not null);
+            bool contract          = paymentOption == PaymentOption.Contract;
 
             _credentials = Pnc;
 
             var selected = new List<SelectedServiceType> { new(chargeServiceId, ParameterSetID: null) };
             if (certificateService is not null)
-                selected.Add(new SelectedServiceType(certificateService.ServiceID,
-                                                     CertificateParameterSetId
-                                                         ?? (short) (CertInstallRequest!.Action == Iso2CertificateAction.Update ? 2 : 1)));
+                selected.Add(certificateService);
 
             await Send<PaymentServiceSelectionResType>(new PaymentServiceSelectionReqType(
                 paymentOption,
@@ -1068,6 +1059,43 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
             throw new SessionAborted(
                 $"ServiceDiscovery: the station offers no {(mode == PowerMode.Dc ? "DC" : "AC")} energy "
               + $"transfer mode (offered: {(offered.Count == 0 ? "none" : String.Join(", ", offered))}).");
+
+        }
+
+        /// <summary>
+        /// The certificate service as this car is going to select it, or null if it is to do without.
+        /// </summary>
+        /// <remarks>
+        /// Contract provisioning is a value-added service in -2: it is found in the station's ServiceList, where
+        /// -20 needs only a flag in AuthorizationSetupRes. What it does is in its parameter sets, 1 to install and
+        /// 2 to update, and the station has to be asked for them before one can be selected ([V2G2-422],
+        /// [V2G2-489], [V2G2-432]). A station that does not name the set is not asked for the contract
+        /// ([V2G2-496], [V2G2-497]). Until 2026-12-31 this car took the set for granted.
+        /// <para>
+        /// Only a session that pays by contract installs one, so without that option there is nothing to ask:
+        /// after an external payment the next request is AuthorizationReq ([V2G2-551]).
+        /// </para>
+        /// </remarks>
+        private async Task<SelectedServiceType?> AskForCertificateService(ServiceDiscoveryResType discovery, CancellationToken ct)
+        {
+
+            if (CertInstallRequest is null || !discovery.PaymentOptionList.PaymentOption.Contains(PaymentOption.Contract))
+                return null;
+
+            var service = discovery.ServiceList?.Service.FirstOrDefault(s => s.ServiceCategory == ServiceCategory.ContractCertificate);
+            if (service is null)
+                return null;
+
+            var details = await Send<ServiceDetailResType>(new ServiceDetailReqType(service.ServiceID), ct);
+            CertificateParameterSetsOffered = details.ServiceParameterList?.ParameterSet.Select(set => set.ParameterSetID).ToArray() ?? [];
+
+            if (CertificateParameterSetId is { } named)
+                return new SelectedServiceType(service.ServiceID, named);
+
+            var wanted = (short) (CertInstallRequest.Action == Iso2CertificateAction.Update ? 2 : 1);
+            return CertificateParameterSetsOffered.Contains(wanted)
+                       ? new SelectedServiceType(service.ServiceID, wanted)
+                       : null;
 
         }
 

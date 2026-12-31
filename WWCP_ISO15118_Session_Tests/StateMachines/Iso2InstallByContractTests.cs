@@ -69,6 +69,7 @@ public class Iso2InstallByContractTests
         public List<BodyBaseType>  Requests          { get; } = [];
         public PaymentOption[]?    OnlyOffers        { get; init; }
         public Boolean             SignsBadly        { get; init; }
+        public Int16[]?            OnlyNames         { get; init; }
 
         public override V2G_Message Handle(V2G_Message request)
         {
@@ -76,9 +77,21 @@ public class Iso2InstallByContractTests
             Requests.Add(request.Body.BodyElement!);
             var response = base.Handle(request);
 
-            return OnlyOffers is not null && response.Body.BodyElement is ServiceDiscoveryResType discovery
-                       ? response with { Body = new BodyType(discovery with { PaymentOptionList = new PaymentOptionListType(OnlyOffers) }) }
-                       : response;
+            return response.Body.BodyElement switch
+            {
+
+                ServiceDiscoveryResType discovery when OnlyOffers is not null
+                    => response with { Body = new BodyType(discovery with { PaymentOptionList = new PaymentOptionListType(OnlyOffers) }) },
+
+                // The list is left out where it would be empty.
+                ServiceDetailResType    detail    when OnlyNames  is not null
+                    => response with { Body = new BodyType(detail with { ServiceParameterList = OnlyNames.Length == 0
+                           ? null
+                           : new ServiceParameterListType([.. detail.ServiceParameterList!.ParameterSet.Where(set => OnlyNames.Contains(set.ParameterSetID))]) }) },
+
+                _   => response
+
+            };
 
         }
 
@@ -138,9 +151,11 @@ public class Iso2InstallByContractTests
 
         Assert.Multiple(() => {
 
-            Assert.That(station.Names.Take(6),
-                        Is.EqualTo(new[] { "SessionSetup", "ServiceDiscovery", "PaymentServiceSelection",
+            Assert.That(station.Names.Take(7),
+                        Is.EqualTo(new[] { "SessionSetup", "ServiceDiscovery", "ServiceDetail", "PaymentServiceSelection",
                                            "CertificateInstallation", "PaymentDetails", "Authorization" }));
+
+            Assert.That(station.Only<ServiceDetailReqType>().ServiceID, Is.EqualTo(Secc2.CertificateServiceId));
 
             Assert.That(station.Only<PaymentServiceSelectionReqType>().SelectedPaymentOption, Is.EqualTo(PaymentOption.Contract));
             Assert.That(station.Only<PaymentDetailsReqType>().EMAID,                          Is.EqualTo(vehicle.InstalledEmaid));
@@ -196,11 +211,36 @@ public class Iso2InstallByContractTests
         var vehicle   = await Run(station, car => car.CertInstallRequest = Install(oem));
 
         Assert.Multiple(() => {
-            Assert.That(station.Names,                  Does.Not.Contain("CertificateInstallation"));
+            Assert.That(station.Names,                  Does.Not.Contain("CertificateInstallation").And.Not.Contain("ServiceDetail"));
+            Assert.That(vehicle.CertificateParameterSetsOffered, Is.Null);
             Assert.That(station.Only<PaymentServiceSelectionReqType>().SelectedPaymentOption,                 Is.EqualTo(PaymentOption.ExternalPayment));
             Assert.That(station.Only<PaymentServiceSelectionReqType>().SelectedServiceList.SelectedService,   Has.Count.EqualTo(1));
             Assert.That(vehicle.AuthorizationMode,      Is.EqualTo("eim"));
             Assert.That(vehicle.InstalledContractKey,   Is.Null);
+        });
+
+    }
+
+    /// <summary>What the station can do is in the answer to ServiceDetailReq ([V2G2-496], [V2G2-497]): one that
+    /// only updates is not asked for a first contract, one that only installs not for a renewal.</summary>
+    [Test]
+    public async Task AServiceThatDoesNotNameTheSetIsNotSelected([Values] Boolean TheCarHasAContract, [Values(0, 1)] Int32 Named)
+    {
+
+        using var oem      = new Identity("WMIV1234567890ABCDEX");
+        using var contract = new Identity("DEVANC00000009");
+        var station        = new Station { OfferCertificateService = true, OnlyNames = Named == 0 ? [] : [ (Int16) (TheCarHasAContract ? 1 : 2) ] };
+        var vehicle        = await Run(station, car => {
+                                                    car.CertInstallRequest = TheCarHasAContract ? Update(contract, "DEVANC00000009") : Install(oem);
+                                                    car.Pnc                = TheCarHasAContract ? Contract(contract) : null;
+                                                });
+
+        Assert.Multiple(() => {
+            Assert.That(station.Names,                                 Does.Contain("ServiceDetail"));
+            Assert.That(station.Names.Any(name => name.StartsWith("Certificate")), Is.False);
+            Assert.That(station.CertificateServiceSelected,            Is.False);
+            Assert.That(vehicle.CertificateParameterSetsOffered,       Has.Count.EqualTo(Named));
+            Assert.That(vehicle.AuthorizationMode,                     Is.EqualTo(TheCarHasAContract ? "pnc-signed" : "eim"));
         });
 
     }
@@ -253,7 +293,7 @@ public class Iso2InstallByContractTests
 
     /// <summary>After an external payment the one request that follows is AuthorizationReq, and any other ends
     /// the session ([V2G2-551], [V2G2-538], [V2G2-539]). This station has no refusal to put into a
-    /// CertificateInstallationRes, as for a car that never selected the service, so it hangs up.</summary>
+    /// CertificateInstallationRes, so it hangs up.</summary>
     [Test]
     public void ACarPayingExternallyIsIssuedNoContract()
     {
@@ -273,6 +313,27 @@ public class Iso2InstallByContractTests
             Assert.That(station.SequenceErrorAt,    Is.EqualTo("CertificateInstallationReq"));
             Assert.That(station.CertInstall,        Is.Null);
         });
+
+    }
+
+    /// <summary>[V2G2-551] allows the request after any selection of Contract, also of the charge service alone.</summary>
+    [Test]
+    public void ACarPayingByContractNeedNotSelectTheService([Values] Boolean TheStationIssuesContracts)
+    {
+
+        using var oem = new Identity("WMIV1234567890ABCDEX");
+        var station   = new Station { OfferCertificateService = TheStationIssuesContracts };
+        var request   = new CertificateInstallationReqType("id1", oem.Certificate,
+                            new ListOfRootCertificateIDsType([ new X509IssuerSerialType("CN=V2GRootCA (dev)", 1) ]));
+
+        Ask(station, new SessionSetupReqType([ 1, 2, 3, 4, 5, 6 ]));
+        Ask(station, new ServiceDiscoveryReqType(null, null));
+        Ask(station, new PaymentServiceSelectionReqType(PaymentOption.Contract, new SelectedServiceListType([ new SelectedServiceType(1, null) ])));
+
+        if (TheStationIssuesContracts)
+            Assert.That(((CertificateInstallationResType) Ask(station, request).Body.BodyElement!).ResponseCode, Is.EqualTo(ResponseCode.OK));
+        else
+            Assert.That(() => Ask(station, request), Throws.TypeOf<SessionAborted>());
 
     }
 

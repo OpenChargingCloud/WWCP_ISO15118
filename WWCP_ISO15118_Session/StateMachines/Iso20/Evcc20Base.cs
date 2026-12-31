@@ -21,6 +21,7 @@ using System.Security.Cryptography.X509Certificates;
 using cloud.charging.open.protocols.ISO15118_20.CommonMessages;
 using cloud.charging.open.protocols.ISO15118_20.CommonMessages.Generated;
 using cloud.charging.open.protocols.ISO15118.Framing;
+using cloud.charging.open.protocols.ISO15118.Security;
 using cloud.charging.open.protocols.ISO15118.Session;
 using cloud.charging.open.protocols.ISO15118.Simulation;
 using cloud.charging.open.protocols.ISO15118.Timing;
@@ -1103,6 +1104,9 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
                 throw EncodeFailed();
             var signature = XmlDsigInteropSign.Sign("id1", fragment.AsSpan(0, fragmentLength), oem.OemSignKey, oem.Suite);
 
+            var roots = new ListOfRootCertificateIDsType(
+                            V2GRootIds.Of(oem.V2GRoots).Select(id => new X509IssuerSerialType(id.IssuerName, id.SerialNumber)).ToArray());
+
             var guard = new OngoingGuard(clock, OngoingTimeout, "CertificateInstallation");
             CertificateInstallationRes res;
             while (true)
@@ -1111,7 +1115,7 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
                 res = await Exchange<CertificateInstallationRes>(MessageSet.Iso20CommonMessages,
                     dest => new CertificateInstallationReq(SessionCtx.ToCommonHeader() with { Signature = signature },
                         chain,
-                        new ListOfRootCertificateIDsType(new[] { new X509IssuerSerialType("CN=V2GRootCA (dev)", 1) }),
+                        roots,
                         MaximumContractCertificateChains: 1,
                         PrioritizedEMAIDs: null).TryEncode(dest, out int n) ? n : throw EncodeFailed(), ct,
                     SlowMsgTimeout);

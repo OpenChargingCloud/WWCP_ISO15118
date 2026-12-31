@@ -428,9 +428,10 @@ namespace cloud.charging.open.protocols.ISO15118.EVCC
             "          --oem-cert <pfx> [--oem-cert-pass <pw>]\n" +
             "                                      the *OEM provisioning* certificate — what the car was\n" +
             "                                      born with, and all it can prove before it holds a\n" +
-            "                                      contract. -20: requests CertificateInstallation and\n" +
-            "                                      unwraps the issued contract key (needs a P-521 key).\n" +
-            "                                      Accepted for -2, where nothing uses it yet.\n" +
+            "                                      contract. Requests CertificateInstallation and unwraps\n" +
+            "                                      the issued contract key. Needs a P-521 key for -20 and\n" +
+            "                                      a P-256 key for -2. The request names the --trust-roots\n" +
+            "                                      as the V2G roots this car has.\n" +
             "          --xmldsig iso20|josev       what a -20 signature declares (default: iso20, which is\n" +
             "                                      ecdsa-sha512 over a SHA-512 digest). josev is\n" +
             "                                      ecdsa-sha256, the only form a Josev station verifies.\n" +

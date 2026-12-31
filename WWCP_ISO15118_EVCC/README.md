@@ -33,7 +33,7 @@ Everything the session layer implements, on the car's side:
 | **Both protocols** | offers `-20` and `-2` in one handshake and runs whichever the station picks |
 | **AC, DC and MCS** | `--mode ac\|dc\|mcs`; MCS is the DC message set under energy-transfer services 8/9 |
 | **EIM and Plug & Charge** | `--contract-cert` signs the authorization with a real contract certificate instead of paying externally |
-| **CertificateInstallation** | `--oem-cert` asks the station to issue a contract, and unwraps the key it sends back (`-20`) |
+| **CertificateInstallation** | `--oem-cert` asks the station to issue a contract, and unwraps the key it sends back |
 | **Scheduled and Dynamic** | follows the control mode the station offers |
 | **A battery** | nine flags turn the charge loop from three iterations into a session that ends when the car is done — see [The battery](#the-battery) |
 | **Signed tariffs** | `--tariff-cert` verifies the station's signed SalesTariff / AbsolutePriceSchedule and reports digest and ECDSA separately |
@@ -52,7 +52,7 @@ They are not interchangeable, and mixing them up produces failures that read lik
 |---|---|---|
 | `--vehicle-cert` | the **Vehicle** certificate | **who this car is.** Presented in the TLS handshake, on either backend. For `-20` it is also what the station's resume binding is computed over — `SHA-512(session-id ‖ SHA-512(vehicle leaf))` — so a resume only works if the car comes back with the same one. |
 | `--contract-cert` | the **contract** certificate | **who pays.** Plug & Charge in `-2` and `-20`: signs the authorization instead of paying externally. |
-| `--oem-cert` | the **OEM provisioning** certificate | **what the car was born with** — the only identity it has before it holds a contract. `-20`: sends a signed `CertificateInstallationReq` and ECDH-unwraps the contract key the station issues. |
+| `--oem-cert` | the **OEM provisioning** certificate | **what the car was born with** — the only identity it has before it holds a contract. Sends a signed `CertificateInstallationReq` and ECDH-unwraps the contract key the station issues, in `-2` and `-20`. |
 
 The names come from the **CharIN V2G second-generation PKI Certificate Policy**, not from ISO 15118
 directly — and that is deliberate rather than sloppy. The certificates themselves are ISO 15118's;
@@ -61,11 +61,19 @@ CPS) and is explicit that ISO 15118-20's own naming is not fully consistent, so 
 Policy's names throughout. `EVSimulatorApp/docs/pki-model.md` records that decision and both source
 documents.
 
-Two things about `--oem-cert` worth knowing before you use it. Its key must be **P-521**: the unwrap
-is an ECDH against the station's ephemeral secp521r1 key, so a `-2`-era P-256 OEM certificate gets a
-well-formed response it cannot decrypt — the program warns rather than letting you discover it as a
-decryption failure. And it is accepted for `-2` but does nothing there: this EVCC implements
-CertificateInstallation only for `-20`, and says so on the run rather than dropping the flag quietly.
+Three things about `--oem-cert` worth knowing before you use it.
+
+- **The curve depends on the protocol.** For `-20` the key must be **P-521**: the unwrap is an ECDH against
+  the station's ephemeral secp521r1 key, so a `-2`-era P-256 OEM certificate gets a well-formed response it
+  cannot decrypt. The program warns. For `-2` it must be **P-256**, and with any other key no request is
+  sent.
+- **`-2` installs a contract for a car that pays by contract** (`[V2G2-551]`), so the car selects `Contract`
+  and pays for the same session with the contract it just got. `--contract-cert` is not needed for that. If
+  given, it is what the car falls back on when the station does not offer the service, or when the new
+  contract is not properly signed. In `-20` the new contract is reported, not used in the same session.
+- **The request names the V2G roots the car has**, for the issuer to pick a chain it can check. Those are the
+  self-signed certificates in `--trust-roots`. Without `--trust-roots` it names a placeholder,
+  `CN=V2GRootCA (dev)`, because the list must not be empty.
 
 Both `-20` signatures, the contract's and the OEM's, declare `ecdsa-sha512` over a SHA-512 digest, as
 `[V2G20-2473]` and `[V2G20-2475]` ask. `--xmldsig josev` switches them to `ecdsa-sha256`, the only

@@ -313,7 +313,13 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
         /// </remarks>
         public bool OfferCertificateService { get; set; }
 
-        /// <summary>Whether the EV took the certificate service up in its PaymentServiceSelection.</summary>
+        /// <summary>Whether this session offers it: the service is for a car that pays by contract, so a session
+        /// that can only be paid externally does not list it ([V2G2-551]).</summary>
+        private bool CertificateServiceOffered =>
+            OfferCertificateService && OfferedPaymentOptions().Contains(PaymentOption.Contract);
+
+        /// <summary>Whether the EV took the certificate service up in its PaymentServiceSelection. Recorded only:
+        /// what it may ask for next depends on the payment option ([V2G2-551]).</summary>
         public bool CertificateServiceSelected { get; private set; }
 
         /// <summary>
@@ -435,23 +441,24 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
                 (ServiceDetail(r), Phase.PaymentSelection),
 
             // Contract (Plug & Charge) inserts the PaymentDetails exchange before Authorization;
-            // ExternalPayment (EIM) goes straight to Authorization. A car that also took up the
-            // certificate service provisions first — it has no contract to present until it has.
+            // ExternalPayment (EIM) goes straight to Authorization, whatever else was selected. Where this
+            // station issues contracts, a Contract car may ask for one first — it has none to present until
+            // it has.
             (Phase.PaymentSelection, PaymentServiceSelectionReqType r) =>
                 PaymentSelection(r),
 
             // §7.9.2.4: the two provisioning messages are alternatives, sent once, between the service
             // selection and PaymentDetails. Installation is for a car that has no contract; Update renews
-            // one that is running out.
+            // one that is running out. PaymentDetails is what follows either ([V2G2-554], [V2G2-557]).
             (Phase.CertificateProvisioning, CertificateInstallationReqType r) =>
-                (CertificateInstallation(r), AfterProvisioning()),
+                (CertificateInstallation(r), Phase.PaymentDetails),
 
             (Phase.CertificateProvisioning, CertificateUpdateReqType r) =>
-                (CertificateUpdate(r), AfterProvisioning()),
+                (CertificateUpdate(r), Phase.PaymentDetails),
 
-            // A car that asked for the service and then changed its mind is not out of sequence: the
-            // service is an offer, not an obligation ([V2G2-680] makes the exchange optional even once
-            // selected). Let it carry on with the contract it already had.
+            // A car that asked for no contract is not out of sequence, whether it selected the service or
+            // not: the service is an offer, not an obligation ([V2G2-680] makes the exchange optional even
+            // once selected). Let it carry on with the contract it already had.
             (Phase.CertificateProvisioning, PaymentDetailsReqType r) =>
                 (PaymentDetails(r), Phase.Authorization),
 
@@ -669,7 +676,7 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
                 // which is why offering it takes a ServiceList entry the EV then selects by id, where -20
                 // simply sets a boolean in its AuthorizationSetupRes. Absent unless switched on, so the
                 // frame is byte-identical to every session this station answered before.
-                ServiceList: OfferCertificateService
+                ServiceList: CertificateServiceOffered
                                  ? new ServiceListType(new[]
                                    {
                                        new ServiceType(CertificateServiceId, "Certificate",
@@ -686,7 +693,7 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
         private BodyBaseType ServiceDetail(ServiceDetailReqType request)
         {
 
-            if (!OfferCertificateService || request.ServiceID != CertificateServiceId)
+            if (!CertificateServiceOffered || request.ServiceID != CertificateServiceId)
                 return new ServiceDetailResType(ResponseCode.FAILED_ServiceIDInvalid, request.ServiceID,
                                                 ServiceParameterList: null);
 
@@ -719,19 +726,17 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
             var certificateEntry = request.SelectedServiceList.SelectedService
                                           .FirstOrDefault(s => s.ServiceID == CertificateServiceId);
 
-            CertificateServiceSelected     = OfferCertificateService && certificateEntry is not null;
+            CertificateServiceSelected     = CertificateServiceOffered && certificateEntry is not null;
             CertificateParameterSetSelected = certificateEntry?.ParameterSetID;
 
             return (new PaymentServiceSelectionResType(ResponseCode.OK),
-                    CertificateServiceSelected ? Phase.CertificateProvisioning
-                  : _contract                  ? Phase.PaymentDetails
-                                               : Phase.Authorization);
+                    !_contract                ? Phase.Authorization
+                  // Whether the car selected the service makes no difference: [V2G2-551] allows the request
+                  // after any selection of Contract. ISO 15118-4 tests it with the charge service alone.
+                  : CertificateServiceOffered ? Phase.CertificateProvisioning
+                                              : Phase.PaymentDetails);
 
         }
-
-        /// <summary>Where a provisioned car goes next — the same place it would have gone without the
-        /// detour, since provisioning replaces no step, it only precedes one.</summary>
-        private Phase AfterProvisioning() => _contract ? Phase.PaymentDetails : Phase.Authorization;
 
         /// <summary>
         /// One <c>CertificateInstallationReq</c>: verify that the car is the car its manufacturer built,

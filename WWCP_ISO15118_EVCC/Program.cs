@@ -131,11 +131,11 @@ namespace cloud.charging.open.protocols.ISO15118.EVCC
                 var accepted = await SapHandshake.RunEvccSideAsync(stream, BothOffers(args.Mode), transport: transport);
                 Console.WriteLine($"SAP: offered -20 (priority 1) and -2 (priority 2); " +
                                   $"the station picked {V2GInterface.Name(accepted.Protocol)}.");
-                return await RunSessionAsync(stream, args with { Protocol = accepted.Protocol }, pause, resume, battery);
+                return await RunSessionAsync(stream, args with { Protocol = accepted.Protocol }, trust?.Anchors, pause, resume, battery);
             }
 
             await SapHandshake.RunEvccSideAsync(stream, args.Protocol, mode: args.Mode, transport: transport);
-            return await RunSessionAsync(stream, args, pause, resume, battery);
+            return await RunSessionAsync(stream, args, trust?.Anchors, pause, resume, battery);
         }
 
         /// <summary>
@@ -295,7 +295,8 @@ namespace cloud.charging.open.protocols.ISO15118.EVCC
             return battery;
         }
 
-        private static async Task<ResumableSession> RunSessionAsync(Stream stream, EvccOptions args, bool pause = false,
+        private static async Task<ResumableSession> RunSessionAsync(Stream stream, EvccOptions args,
+                                                                    IReadOnlyList<byte[]>? v2gRoots, bool pause = false,
                                                                     ResumableSession? resume = null, EvBattery? battery = null)
         {
             if (args.Protocol == ProtocolVariant.Iso15118_2)
@@ -314,12 +315,8 @@ namespace cloud.charging.open.protocols.ISO15118.EVCC
                     evcc.Pnc = LoadContractCredentials(args.ContractCertPath, args.ContractCertPass, args.XmlDsig);
                 if (args.TariffCertPath is not null)
                     evcc.TariffVerifyKey = LoadTariffVerifyKey(args.TariffCertPath, args.TariffCertPass);
-                // Accepted for -2 and refused nowhere, but there is no -2 path that uses it: our Evcc2 has
-                // no CertificateInstallation. Said out loud rather than ignored, because a flag that is
-                // quietly dropped is worse than one that is not offered.
                 if (args.OemCertPath is not null)
-                    Console.WriteLine("--oem-cert: ignored for -2 — this EVCC implements CertificateInstallation " +
-                                      "only for -20. Run with --protocol 20 to use it.");
+                    evcc.CertInstallRequest = LoadIso2OemCredentials(args.OemCertPath, args.OemCertPass, v2gRoots);
                 await evcc.RunAsync();
                 Console.WriteLine($"  {evcc.Exchanges} exchanges, {evcc.BytesOnWire} bytes on the wire (request side), " +
                                   $"auth: {evcc.AuthorizationMode}, metering receipts sent: {evcc.MeteringReceiptsSent}, " +
@@ -329,6 +326,11 @@ namespace cloud.charging.open.protocols.ISO15118.EVCC
                 if (evcc.MeteringDeviation is { } d2)
                     Console.WriteLine($"  Ended the charging over the meter: {d2.Explanation}. ISO 15118-2 has no field " +
                                       "for the reason, so it stays in this vehicle.");
+                if (evcc.InstalledContractKey is not null)
+                    Console.WriteLine($"  CertificateInstallation: a contract for {evcc.InstalledEmaid} was issued and its private " +
+                                      $"key unwrapped; signature {(evcc.InstalledContractSignatureOk ? "OK, so this session is paid with it" : "FAIL/unverified, so it is not used")}.");
+                else if (evcc.CertInstallRequest is not null)
+                    Console.WriteLine("  CertificateInstallation: not asked — the station does not offer the service to a car paying by contract.");
                 if (evcc.Tariff is { } t2)
                     Console.WriteLine($"-2 Tariff: {t2.TuplesOffered} tuple(s), signature " +
                                       $"{(t2.SignaturePresent ? $"present, digests {(t2.DigestOk ? "OK" : "FAIL")}, " +
@@ -358,7 +360,7 @@ namespace cloud.charging.open.protocols.ISO15118.EVCC
                 if (args.ContractCertPath is not null)
                     evcc.Pnc = LoadContractCredentials(args.ContractCertPath, args.ContractCertPass, args.XmlDsig);
                 if (args.OemCertPath is not null)
-                    evcc.CertInstallRequest = LoadOemCredentials(args.OemCertPath, args.OemCertPass, args.XmlDsig);
+                    evcc.CertInstallRequest = LoadOemCredentials(args.OemCertPath, args.OemCertPass, args.XmlDsig, v2gRoots);
                 if (args.TariffCertPath is not null)
                     evcc.TariffVerifyKey = LoadTariffVerifyKey(args.TariffCertPath, args.TariffCertPass);
                 evcc.ConfirmMetering = !args.NoMeteringConfirmation;
@@ -457,7 +459,8 @@ namespace cloud.charging.open.protocols.ISO15118.EVCC
         /// station answers such a request with a well-formed response the car then cannot decrypt, so the
         /// curve is checked here where it can still be explained rather than at the failure.
         /// </remarks>
-        private static CertInstallEvccOptions LoadOemCredentials(string path, string? password, XmlDsigSuite suite)
+        private static CertInstallEvccOptions LoadOemCredentials(string path, string? password, XmlDsigSuite suite,
+                                                                 IReadOnlyList<byte[]>? v2gRoots)
         {
             var (leaf, subCerts, key, subject) = Credentials.LoadChain(path, password, "--oem-cert", exportable: true);
 
@@ -466,15 +469,53 @@ namespace cloud.charging.open.protocols.ISO15118.EVCC
                                   "agrees on secp521r1. The station's response will be well-formed and " +
                                   "undecryptable for this car.");
 
-            // The same private key twice: once to sign the request, once as an ECDH handle to unwrap the
-            // issued contract key. Re-imported rather than cast, because ECDsa and ECDiffieHellman are
-            // separate handle types over one keypair.
+            Console.WriteLine($"CertificateInstallation: OEM cert {subject} (+{subCerts.Length} sub-CA(s)), key {key.KeySize}-bit EC.");
+            ReportRoots(v2gRoots);
+            return new CertInstallEvccOptions(leaf, subCerts, key, AgreementFor(key), suite, v2gRoots);
+        }
+
+        /// <summary>
+        /// The same credentials for an ISO 15118-2 car, or null when it cannot use them there.
+        /// </summary>
+        /// <remarks>
+        /// -2 signs and wraps on <b>P-256</b> alone, and its message has room for the certificate but not for
+        /// its sub-CAs. With another key there is no request that would fit the schema, so none is sent. A car
+        /// that offers both protocols can only bring the certificate for one of them.
+        /// </remarks>
+        private static Iso2CertInstallOptions? LoadIso2OemCredentials(string path, string? password,
+                                                                      IReadOnlyList<byte[]>? v2gRoots)
+        {
+            var (leaf, _, key, subject) = Credentials.LoadChain(path, password, "--oem-cert", exportable: true);
+
+            if (key.KeySize != 256)
+            {
+                Console.WriteLine($"--oem-cert: not used, its key is {key.KeySize}-bit and -2 contract provisioning takes P-256 only.");
+                key.Dispose();
+                return null;
+            }
+
+            Console.WriteLine($"CertificateInstallation: OEM cert {subject}, key {key.KeySize}-bit EC.");
+            ReportRoots(v2gRoots);
+            return new Iso2CertInstallOptions(leaf, key, AgreementFor(key), V2GRoots: v2gRoots);
+        }
+
+        /// <summary>
+        /// The same private key once more, as an ECDH handle to unwrap the issued contract key. Re-imported
+        /// rather than cast, because ECDsa and ECDiffieHellman are separate handle types over one keypair.
+        /// </summary>
+        private static ECDiffieHellman AgreementFor(ECDsa key)
+        {
             var agreement = ECDiffieHellman.Create();
             agreement.ImportECPrivateKey(key.ExportECPrivateKey(), out _);
-
-            Console.WriteLine($"CertificateInstallation: OEM cert {subject} (+{subCerts.Length} sub-CA(s)), key {key.KeySize}-bit EC.");
-            return new CertInstallEvccOptions(leaf, subCerts, key, agreement, suite);
+            return agreement;
         }
+
+        /// <summary>Says which V2G roots the request names, and when it names one this car does not have.</summary>
+        private static void ReportRoots(IReadOnlyList<byte[]>? v2gRoots)
+            => Console.WriteLine($"  naming {string.Join("; ", V2GRootIds.Of(v2gRoots).Select(id => id.IssuerName))} as installed V2G root(s)" +
+                                 (v2gRoots is not { Count: > 0 }          ? " — a placeholder, no root is known without --trust-roots."
+                                : v2gRoots.Count > V2GRootIds.Maximum     ? $" — the first {V2GRootIds.Maximum} of {v2gRoots.Count}, the message has no room for more."
+                                                                          : "."));
 
         /// <summary>Loads the tariff <b>verification</b> key from a PKCS#12 — the leaf's ECDSA public key,
         /// which checks the station's signed SalesTariffs / -20 AbsolutePriceSchedule. The signing half

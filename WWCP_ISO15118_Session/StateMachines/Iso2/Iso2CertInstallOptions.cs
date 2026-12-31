@@ -55,12 +55,15 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
     /// (the message carries it) and unused for an installation, where the operator picks it.</param>
     /// <param name="SubCertificates">The MO sub-CAs of the expiring contract, for an update; -2's
     /// installation message has nowhere to put a chain and carries the OEM certificate alone.</param>
+    /// <param name="V2GRoots">The V2G roots this car has installed (DER), named in the request; see
+    /// <see cref="Security.V2GRootIds"/>.</param>
     public sealed record Iso2CertInstallOptions(
         Byte[]                    Certificate,
         ECDsa                     SignKey,
         ECDiffieHellman           KeyAgreement,
         Iso2CertificateAction     Action           = Iso2CertificateAction.Install,
         String?                   Emaid            = null,
-        IReadOnlyList<Byte[]>?    SubCertificates  = null);
+        IReadOnlyList<Byte[]>?    SubCertificates  = null,
+        IReadOnlyList<Byte[]>?    V2GRoots         = null);
 
 }

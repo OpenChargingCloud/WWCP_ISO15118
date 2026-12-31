@@ -50,10 +50,13 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso20
     /// <param name="OemSignKey">The OEM leaf's private key, for signing the request.</param>
     /// <param name="OemKeyAgreement">The same private key as an ECDH handle, for unwrapping the contract key.</param>
     /// <param name="Suite">The algorithms the request's signature declares, as for <see cref="PncEvccOptions"/>.</param>
+    /// <param name="V2GRoots">The V2G roots this car has installed (DER), named in the request; see
+    /// <see cref="Security.V2GRootIds"/>.</param>
     public sealed record CertInstallEvccOptions(
         byte[] OemCertificate,
         IReadOnlyList<byte[]> OemSubCertificates,
         ECDsa OemSignKey,
         ECDiffieHellman OemKeyAgreement,
-        XmlDsigSuite Suite = XmlDsigSuite.Iso20);
+        XmlDsigSuite Suite = XmlDsigSuite.Iso20,
+        IReadOnlyList<byte[]>? V2GRoots = null);
 }

@@ -68,6 +68,10 @@ namespace cloud.charging.open.protocols.ISO15118.Security
         /// <summary>The subjects of the configured roots, for a run that wants to print what it trusts.</summary>
         public IReadOnlyList<string> RootSubjects { get; }
 
+        /// <summary>The self-signed ones among the configured certificates (DER), which are the only ones that
+        /// can end a chain. The rest are intermediates a peer did not send.</summary>
+        public IReadOnlyList<byte[]> Anchors { get; }
+
         public V2GChainValidator(X509Certificate2Collection roots)
         {
             ArgumentNullException.ThrowIfNull(roots);
@@ -76,6 +80,8 @@ namespace cloud.charging.open.protocols.ISO15118.Security
 
             this.roots   = roots;
             RootSubjects = roots.Select(r => r.Subject).ToArray();
+            Anchors      = roots.Where(r => r.SubjectName.RawData.AsSpan().SequenceEqual(r.IssuerName.RawData))
+                                .Select(r => r.RawData).ToArray();
         }
 
         /// <summary>Validates a leaf and its intermediates, all DER-encoded, leaf-issuer first.</summary>

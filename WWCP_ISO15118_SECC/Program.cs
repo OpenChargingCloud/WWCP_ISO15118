@@ -252,6 +252,8 @@ namespace cloud.charging.open.protocols.ISO15118.SECC
                         ? LoadTariffKey(args.TariffCertPath, args.TariffCertPass) : null,
                 };
                 secc2.OfferResume(resume);
+                if (!Iso2Transport.MayPayByContract(Iso20Transport.Of(stream)))
+                    Console.WriteLine("No TLS, so only external payment is offered ([V2G2-632]).");
                 try { await secc2.RunAsync(stream); }
                 finally
                 {

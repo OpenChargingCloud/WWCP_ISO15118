@@ -51,7 +51,7 @@ They are not interchangeable, and mixing them up produces failures that read lik
 | Flag | Which certificate | What it is for |
 |---|---|---|
 | `--vehicle-cert` | the **Vehicle** certificate | **who this car is.** Presented in the TLS handshake, on either backend. For `-20` it is also what the station's resume binding is computed over — `SHA-512(session-id ‖ SHA-512(vehicle leaf))` — so a resume only works if the car comes back with the same one. |
-| `--contract-cert` | the **contract** certificate | **who pays.** Plug & Charge in `-2` and `-20`: signs the authorization instead of paying externally. |
+| `--contract-cert` | the **contract** certificate | **who pays.** Plug & Charge in `-2` and `-20`: signs the authorization instead of paying externally. In `-2` only over TLS: without it the car pays externally and says so (`[V2G2-633]`). |
 | `--oem-cert` | the **OEM provisioning** certificate | **what the car was born with** — the only identity it has before it holds a contract. Sends a signed `CertificateInstallationReq` and ECDH-unwraps the contract key the station issues, in `-2` and `-20`. |
 
 The names come from the **CharIN V2G second-generation PKI Certificate Policy**, not from ISO 15118
@@ -70,7 +70,7 @@ Three things about `--oem-cert` worth knowing before you use it.
 - **`-2` installs a contract for a car that pays by contract** (`[V2G2-551]`), so the car selects `Contract`
   and pays for the same session with the contract it just got. `--contract-cert` is not needed for that. If
   given, it is what the car falls back on when the station does not offer the service, or when the new
-  contract is not properly signed. In `-20` the new contract is reported, not used in the same session.
+  contract is not properly signed. Without TLS the car asks for no contract (`[V2G2-635]`). In `-20` the new contract is reported, not used in the same session.
 - **The request names the V2G roots the car has**, for the issuer to pick a chain it can check. Those are the
   self-signed certificates in `--trust-roots`. Without `--trust-roots` it names a placeholder,
   `CN=V2GRootCA (dev)`, because the list must not be empty.
@@ -222,8 +222,8 @@ dotnet run --project WWCP_ISO15118_EVCC -- --sdp --interface eth0
 # the other connector — the station has to agree, this one is not negotiated
 dotnet run --project WWCP_ISO15118_EVCC -- --connect "[::1]:15118" --mode ac
 
-# Plug & Charge: sign the authorization with a contract certificate
-dotnet run --project WWCP_ISO15118_EVCC -- --connect "[::1]:15118" --contract-cert contract.p12
+# Plug & Charge: sign the authorization with a contract certificate (-2 does that over TLS only)
+dotnet run --project WWCP_ISO15118_EVCC -- --connect "[::1]:15118" --tls --contract-cert contract.p12
 
 # ask the station to issue one instead, and unwrap the key it sends back (-20, P-521 OEM key)
 dotnet run --project WWCP_ISO15118_EVCC -- --connect "[::1]:15118" --protocol 20 \

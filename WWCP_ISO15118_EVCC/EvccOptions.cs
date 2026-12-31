@@ -416,7 +416,8 @@ namespace cloud.charging.open.protocols.ISO15118.EVCC
             "          --contract-cert <pfx> [--contract-cert-pass <pw>]\n" +
             "                                      the *contract* certificate — who pays. -2/-20 Plug &\n" +
             "                                      Charge: signs the authorization instead of paying\n" +
-            "                                      externally. -20: also signs the station's meter\n" +
+            "                                      externally. -2 does that over TLS only.\n" +
+            "                                      -20: also signs the station's meter\n" +
             "                                      reading when it asks for a MeteringConfirmation.\n" +
             "          --no-metering-confirmation  -20 fault switch: stay silent when the station asks\n" +
             "                                      for a MeteringConfirmation\n" +

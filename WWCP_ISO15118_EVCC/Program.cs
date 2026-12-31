@@ -317,6 +317,10 @@ namespace cloud.charging.open.protocols.ISO15118.EVCC
                     evcc.TariffVerifyKey = LoadTariffVerifyKey(args.TariffCertPath, args.TariffCertPass);
                 if (args.OemCertPath is not null)
                     evcc.CertInstallRequest = LoadIso2OemCredentials(args.OemCertPath, args.OemCertPass, v2gRoots);
+                var plain = !Iso2Transport.MayPayByContract(Iso20Transport.Of(stream));
+                if (plain && (evcc.Pnc is not null || evcc.CertInstallRequest is not null))
+                    Console.WriteLine("No TLS, so this session is paid externally: ISO 15118-2 uses and issues contracts " +
+                                      "over TLS only ([V2G2-633], [V2G2-635]). Add --tls to use the certificate given.");
                 await evcc.RunAsync();
                 Console.WriteLine($"  {evcc.Exchanges} exchanges, {evcc.BytesOnWire} bytes on the wire (request side), " +
                                   $"auth: {evcc.AuthorizationMode}, metering receipts sent: {evcc.MeteringReceiptsSent}, " +
@@ -329,7 +333,7 @@ namespace cloud.charging.open.protocols.ISO15118.EVCC
                 if (evcc.InstalledContractKey is not null)
                     Console.WriteLine($"  CertificateInstallation: a contract for {evcc.InstalledEmaid} was issued and its private " +
                                       $"key unwrapped; signature {(evcc.InstalledContractSignatureOk ? "OK, so this session is paid with it" : "FAIL/unverified, so it is not used")}.");
-                else if (evcc.CertInstallRequest is not null)
+                else if (evcc.CertInstallRequest is not null && !plain)
                     Console.WriteLine("  CertificateInstallation: not asked — the station does not offer the service to a car paying by contract.");
                 if (evcc.Tariff is { } t2)
                     Console.WriteLine($"-2 Tariff: {t2.TuplesOffered} tuple(s), signature " +

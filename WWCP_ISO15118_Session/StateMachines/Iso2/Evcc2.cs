@@ -22,6 +22,7 @@ using cloud.charging.open.protocols.ISO15118_2;
 using cloud.charging.open.protocols.ISO15118_2.Generated;
 using cloud.charging.open.protocols.ISO15118.Framing;
 using cloud.charging.open.protocols.ISO15118.Metering;
+using cloud.charging.open.protocols.ISO15118.Sap;
 using cloud.charging.open.protocols.ISO15118.Security;
 using cloud.charging.open.protocols.ISO15118.Session;
 using cloud.charging.open.protocols.ISO15118.StateMachines.Iso20;
@@ -94,6 +95,17 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
 
         public int Exchanges { get; private set; }
         public long BytesOnWire { get; private set; }
+
+        /// <summary>
+        /// What this session runs over. Without TLS this car pays externally and has no contract issued, whatever
+        /// it holds and whatever the station offers ([V2G2-633], [V2G2-635]).
+        /// </summary>
+        /// <remarks>
+        /// Where it is left at <see cref="TransportSecurity.Unknown"/>, <see cref="RunAsync"/> asks the stream.
+        /// That settles plain TCP and .NET's TLS. A caller that puts another stream in between has to say it, or
+        /// nothing is enforced.
+        /// </remarks>
+        public TransportSecurity Transport { get; set; }
 
         /// <summary>Contract credentials (same shape as the -20 EVCC's); <c>null</c> (default) pays via EIM.</summary>
         public PncEvccOptions? Pnc { get; set; }
@@ -425,6 +437,9 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
         public async Task RunAsync(CancellationToken ct = default)
         {
             // ── SETUP ──────────────────────────────────────────────────────────
+            if (Transport == TransportSecurity.Unknown)
+                Transport = Iso20Transport.Of(stream);
+
             // Check the credential before opening the session, not four exchanges in: a station that
             // has already assigned a session id and been asked for its payment options should not
             // then be abandoned over something knowable before the first byte.
@@ -1073,13 +1088,15 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
         /// ([V2G2-496], [V2G2-497]). Until 2026-12-31 this car took the set for granted.
         /// <para>
         /// Only a session that pays by contract installs one, so without that option there is nothing to ask:
-        /// after an external payment the next request is AuthorizationReq ([V2G2-551]).
+        /// after an external payment the next request is AuthorizationReq ([V2G2-551]). Without TLS the option
+        /// is not this car's to take, so there is nothing to ask there either.
         /// </para>
         /// </remarks>
         private async Task<SelectedServiceType?> AskForCertificateService(ServiceDiscoveryResType discovery, CancellationToken ct)
         {
 
-            if (CertInstallRequest is null || !discovery.PaymentOptionList.PaymentOption.Contains(PaymentOption.Contract))
+            if (CertInstallRequest is null || !Iso2Transport.MayPayByContract(Transport)
+                || !discovery.PaymentOptionList.PaymentOption.Contains(PaymentOption.Contract))
                 return null;
 
             var service = discovery.ServiceList?.Service.FirstOrDefault(s => s.ServiceCategory == ServiceCategory.ContractCertificate);
@@ -1101,7 +1118,7 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
 
         /// <summary>
         /// How this car is going to pay: by contract when it has one, or can get one here, and the station takes
-        /// it, else by external payment - and only by what is on offer.
+        /// it over TLS, else by external payment - and only by what is on offer.
         /// </summary>
         /// <remarks>
         /// External payment used to be the answer whenever it was not a contract, offered or not. A station that
@@ -1117,9 +1134,10 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
         private PaymentOption SelectPaymentOption(ServiceDiscoveryResType discovery, bool canProvision)
         {
 
-            var offered = discovery.PaymentOptionList.PaymentOption;
+            var offered    = discovery.PaymentOptionList.PaymentOption;
+            var byContract = Iso2Transport.MayPayByContract(Transport);
 
-            if ((Pnc is not null || canProvision) && offered.Contains(PaymentOption.Contract))
+            if (byContract && (Pnc is not null || canProvision) && offered.Contains(PaymentOption.Contract))
                 return PaymentOption.Contract;
 
             if (offered.Contains(PaymentOption.ExternalPayment))
@@ -1128,7 +1146,7 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
             throw new SessionAborted(
                 $"ServiceDiscovery: the station offers no payment option this car can use (offered: "
               + $"{(offered.Count == 0 ? "none" : String.Join(", ", offered))}; the car has "
-              + $"{(Pnc is null ? "no contract" : "a contract")}).");
+              + $"{(Pnc is null ? "no contract" : byContract ? "a contract" : "a contract, but no TLS to use it over")}).");
 
         }
 

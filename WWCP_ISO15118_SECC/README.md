@@ -24,7 +24,7 @@ Everything the session layer implements, on the station side:
 |---|---|
 | **Both protocols** | `-2` and `-20`, chosen per connection by the SupportedAppProtocol handshake |
 | **AC, DC and MCS** | `--mode ac\|dc\|mcs`; MCS is the DC message set under energy-transfer services 8/9 |
-| **EIM and Plug & Charge** | offers both by default; validates the car's signed `AuthorizationReq` and says whether the challenge, the digest and the ECDSA signature checked out |
+| **EIM and Plug & Charge** | offers both by default, in `-2` over TLS only and external payment alone without it (`[V2G2-632]`); validates the car's signed `AuthorizationReq` and says whether the challenge, the digest and the ECDSA signature checked out |
 | **CertificateInstallation** | `-20` contract provisioning, including whether the issued key could be wrapped for the car's OEM key |
 | **Scheduled and Dynamic** | `--dynamic` puts the Dynamic control-mode parameter set first |
 | **Signed tariffs** | `--tariff-cert` signs the `-2` SalesTariff / `-20` AbsolutePriceSchedule offer |

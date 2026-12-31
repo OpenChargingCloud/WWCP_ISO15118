@@ -22,6 +22,7 @@ using cloud.charging.open.protocols.ISO15118_2;
 using cloud.charging.open.protocols.ISO15118_2.Generated;
 using cloud.charging.open.protocols.ISO15118.Framing;
 using cloud.charging.open.protocols.ISO15118.Metering;
+using cloud.charging.open.protocols.ISO15118.Security;
 using cloud.charging.open.protocols.ISO15118.Session;
 using cloud.charging.open.protocols.ISO15118.StateMachines.Iso20;
 using cloud.charging.open.protocols.ISO15118.Timing;
@@ -731,10 +732,11 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
         {
 
             // -2 has the EV name the roots it trusts, so the operator can pick a chain the car can build.
-            // Ours names the one dev root this stack uses; a real car lists what it was built with.
-            var roots = new ListOfRootCertificateIDsType(new[] { new X509IssuerSerialType("CN=V2GRootCA (dev)", 1) });
+            var roots = new ListOfRootCertificateIDsType(
+                            V2GRootIds.Of(options.V2GRoots).Select(id => new X509IssuerSerialType(id.IssuerName, id.SerialNumber)).ToArray());
 
-            var fragment = new byte[4096];
+            // As large as the message buffer: an update with its chain and twenty roots passes 4 KiB.
+            var fragment = new byte[8192];
             SignatureType signature;
             BodyBaseType request;
 

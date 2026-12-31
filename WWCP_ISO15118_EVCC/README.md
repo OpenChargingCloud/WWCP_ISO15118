@@ -67,9 +67,10 @@ Three things about `--oem-cert` worth knowing before you use it.
   the station's ephemeral secp521r1 key, so a `-2`-era P-256 OEM certificate gets a well-formed response it
   cannot decrypt. The program warns. For `-2` it must be **P-256**, and with any other key no request is
   sent.
-- **`-2` installs a contract for a car that pays by contract** (`[V2G2-500]`), so give `--contract-cert` as
-  well. Without it the car selects external payment and asks all the same, which our station answers and a
-  stricter one may refuse. The new contract is reported, not used in the same session.
+- **`-2` installs a contract for a car that pays by contract** (`[V2G2-551]`), so the car selects `Contract`
+  and pays for the same session with the contract it just got. `--contract-cert` is not needed for that. If
+  given, it is what the car falls back on when the station does not offer the service, or when the new
+  contract is not properly signed. In `-20` the new contract is reported, not used in the same session.
 - **The request names the V2G roots the car has**, for the issuer to pick a chain it can check. Those are the
   self-signed certificates in `--trust-roots`. Without `--trust-roots` it names a placeholder,
   `CN=V2GRootCA (dev)`, because the list must not be empty.

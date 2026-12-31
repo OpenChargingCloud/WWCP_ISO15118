@@ -53,6 +53,7 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
     /// <c>Contract</c>, the session runs -2 Plug &amp; Charge — PaymentDetails (contract chain in,
     /// GenChallenge out), a <b>signed</b> AuthorizationReq, and a <b>signed</b> MeteringReceiptReq whenever
     /// a charging-status response demands one (all in Josev's signature form, <see cref="XmlDsigInterop2"/>).
+    /// A car with <see cref="CertInstallRequest"/> runs Plug &amp; Charge as well, on the contract it installs.
     /// </summary>
     public sealed class Evcc2(
         Stream stream, PowerMode mode, TimeProvider clock, IAsyncDelay pollDelay, TimeSpan perMessageTimeout)
@@ -98,7 +99,9 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
         public PncEvccOptions? Pnc { get; set; }
 
         /// <summary>Provisioning credentials; when set (and the station advertises the certificate service),
-        /// the EVCC asks for a contract before authorizing. <c>null</c> (default) skips it.</summary>
+        /// the EVCC selects <c>Contract</c>, asks for a contract and pays with that one, in place of
+        /// <see cref="Pnc"/> if it has both. A station that offers no <c>Contract</c> or no such service is
+        /// asked for nothing. <c>null</c> (default) skips it.</summary>
         public Iso2CertInstallOptions? CertInstallRequest { get; set; }
 
         /// <summary>
@@ -141,7 +144,8 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
 
         /// <summary>Whether the response's four-reference signature verified against the provisioning
         /// certificate the station sent with it. Both halves of <see cref="InstalledContractVerdict"/>, since
-        /// a response whose digests do not hold is not signed for what it carries.</summary>
+        /// a response whose digests do not hold is not signed for what it carries. If not, the contract is
+        /// reported and not used ([V2G2-896], [V2G2-891]).</summary>
         public bool InstalledContractSignatureOk { get; private set; }
 
         /// <summary>The eMAID the operator issued the contract under.</summary>
@@ -408,6 +412,7 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
         /// ChargeParameterDiscovery finished.</summary>
         public Iso2TariffResult? Tariff { get; private set; }
 
+        private PncEvccOptions? _credentials;               // the contract this session pays with: Pnc, or the one installed
         private MessageHeaderType? _lastHeader;             // the header of the response just received
         private byte _chosenTupleId = 1;                    // the SAScheduleTuple the EV selected
         private EnergyTransferMode _energyTransferMode;     // chosen from what ServiceDiscoveryRes offered
@@ -420,7 +425,7 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
             // has already assigned a session id and been asked for its payment options should not
             // then be abandoned over something knowable before the first byte.
             if (Pnc is not null)
-                ContractEmaid();
+                ContractEmaid(Pnc);
 
             if (ResumeSessionId is not null)
                 _sid = ResumeSessionId;   // rejoin: the SessionSetupReq header carries the paused session's id
@@ -434,15 +439,22 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
             ushort chargeServiceId = discovery.ChargeService?.ServiceID
                 ?? throw new SessionAborted("ServiceDiscovery: the station advertised no ChargeService.");
 
-            var paymentOption = SelectPaymentOption(discovery);
-            bool contract     = paymentOption == PaymentOption.Contract;
-
             // Contract provisioning is a value-added service in -2: it has to be found in the station's
             // ServiceList and then *selected* by id, where -20 needs only a flag in AuthorizationSetupRes.
             var certificateService = CertInstallRequest is null
                                          ? null
                                          : discovery.ServiceList?.Service
                                                     .FirstOrDefault(s => s.ServiceCategory == ServiceCategory.ContractCertificate);
+
+            var paymentOption = SelectPaymentOption(discovery, canProvision: certificateService is not null);
+            bool contract     = paymentOption == PaymentOption.Contract;
+
+            // Only a session that pays by contract installs one: after an external payment the next request
+            // is AuthorizationReq and nothing else ([V2G2-551]).
+            if (!contract)
+                certificateService = null;
+
+            _credentials = Pnc;
 
             var selected = new List<SelectedServiceType> { new(chargeServiceId, ParameterSetID: null) };
             if (certificateService is not null)
@@ -465,15 +477,21 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
             SignatureType? authSignature = null;
             if (contract)
             {
+                var credentials = _credentials
+                    ?? throw new SessionAborted("contract provisioning: no contract to pay with came of it.");
+
                 var details = await Send<PaymentDetailsResType>(new PaymentDetailsReqType(
-                    ContractEmaid(), new CertificateChainType(Id: null, Pnc!.ContractCertificate,
-                        new SubCertificatesType(Pnc.SubCertificates.ToArray()))), ct);
+                    ContractEmaid(credentials), new CertificateChainType(Id: null, credentials.ContractCertificate,
+                        // Absent rather than empty: the element holds at least one certificate.
+                        credentials.SubCertificates.Count > 0
+                            ? new SubCertificatesType(credentials.SubCertificates.ToArray())
+                            : null)), ct);
 
                 authReq = new AuthorizationReqType("id1", details.GenChallenge);
                 var fragment = new byte[1024];
                 if (!Iso2Codec.EncodeFragment_AuthorizationReq(authReq, fragment, out int n))
                     throw new InvalidOperationException("AuthorizationReq fragment encode failed.");
-                authSignature = XmlDsigInterop2.Sign("id1", fragment.AsSpan(0, n), Pnc.ContractKey);
+                authSignature = XmlDsigInterop2.Sign("id1", fragment.AsSpan(0, n), credentials.ContractKey);
                 AuthorizationMode = "pnc-signed";
             }
             else
@@ -794,6 +812,16 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
                 throw new SessionAborted("contract provisioning: the unwrapped key does not belong to the issued certificate.");
             }
 
+            // What the operator did not sign is discarded ([V2G2-896], [V2G2-891]). A car that came with a
+            // contract still has that one. The verdict stays readable either way.
+            if (InstalledContractSignatureOk)
+                _credentials = new PncEvccOptions(payload.ContractChain.Certificate,
+                                                  payload.ContractChain.SubCertificates?.Certificate.ToArray() ?? [],
+                                                  InstalledContractKey);
+            else if (_credentials is null)
+                throw new SessionAborted("contract provisioning: the signature over the issued contract does not hold, "
+                                       + "and the car has no other contract to pay with.");
+
         }
 
         /// <summary>
@@ -827,7 +855,7 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
                                                 CancellationToken ct)
         {
 
-            if (Pnc is null)
+            if (_credentials is null)
                 throw new SessionAborted(
                     $"{response}: ReceiptRequired = true in an EIM session. [V2G2-1024] requires FALSE there, and "
                   + "without a contract key this car has nothing to sign a MeteringReceiptReq with.");
@@ -861,7 +889,7 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
             var fragment = new byte[1024];
             if (!Iso2Codec.EncodeFragment_MeteringReceiptReq(signed, fragment, out int n))
                 throw new InvalidOperationException("MeteringReceiptReq fragment encode failed.");
-            var signature = XmlDsigInterop2.Sign("id2", fragment.AsSpan(0, n), Pnc!.ContractKey);
+            var signature = XmlDsigInterop2.Sign("id2", fragment.AsSpan(0, n), _credentials.ContractKey);
 
             await Send<MeteringReceiptResType>(receipt, ct, signature);
             MeteringReceiptsSent++;
@@ -889,9 +917,9 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
         /// check lives on this path and not on <see cref="PncEvccOptions"/>.
         /// </para>
         /// </remarks>
-        private string ContractEmaid()
+        private static string ContractEmaid(PncEvccOptions credentials)
         {
-            using var contract = X509CertificateLoader.LoadCertificate(Pnc!.ContractCertificate);
+            using var contract = X509CertificateLoader.LoadCertificate(credentials.ContractCertificate);
             var commonName = contract.GetNameInfo(X509NameType.SimpleName, forIssuer: false);
 
             if (commonName.Length is < 14 or > 15)
@@ -1044,20 +1072,26 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
         }
 
         /// <summary>
-        /// How this car is going to pay: by contract when it has one and the station takes it, else by external
-        /// payment - and only by what is on offer.
+        /// How this car is going to pay: by contract when it has one, or can get one here, and the station takes
+        /// it, else by external payment - and only by what is on offer.
         /// </summary>
         /// <remarks>
         /// External payment used to be the answer whenever it was not a contract, offered or not. A station that
         /// resumes a paused contract session offers <c>Contract</c> alone ([V2G2-741]), and so does one set up
         /// that way; EVerest answered <c>FAILED_PaymentSelectionInvalid</c>, rightly (2026-12-29).
         /// </remarks>
-        private PaymentOption SelectPaymentOption(ServiceDiscoveryResType discovery)
+        /// <remarks>
+        /// A car that is about to install its first contract chooses <c>Contract</c> as well. Until 2026-12-31 it
+        /// chose external payment and asked all the same, which [V2G2-551] has no room for: EVerest had refused
+        /// it on 2026-08-11, and our own station had not.
+        /// </remarks>
+        /// <param name="canProvision">Whether this car asks for a contract and the station offers to issue one.</param>
+        private PaymentOption SelectPaymentOption(ServiceDiscoveryResType discovery, bool canProvision)
         {
 
             var offered = discovery.PaymentOptionList.PaymentOption;
 
-            if (Pnc is not null && offered.Contains(PaymentOption.Contract))
+            if ((Pnc is not null || canProvision) && offered.Contains(PaymentOption.Contract))
                 return PaymentOption.Contract;
 
             if (offered.Contains(PaymentOption.ExternalPayment))

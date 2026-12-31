@@ -317,12 +317,6 @@ namespace cloud.charging.open.protocols.ISO15118.EVCC
                     evcc.TariffVerifyKey = LoadTariffVerifyKey(args.TariffCertPath, args.TariffCertPass);
                 if (args.OemCertPath is not null)
                     evcc.CertInstallRequest = LoadIso2OemCredentials(args.OemCertPath, args.OemCertPass, v2gRoots);
-                // In -2 a contract is installed for a session that pays by contract ([V2G2-500]). Without one
-                // to begin with this car pays externally and asks all the same: our station answers, a
-                // stricter one need not.
-                if (evcc.CertInstallRequest is not null && evcc.Pnc is null)
-                    Console.WriteLine("CertificateInstallation: no --contract-cert, so this car selects external payment. " +
-                                      "A -2 station may refuse an installation there.");
                 await evcc.RunAsync();
                 Console.WriteLine($"  {evcc.Exchanges} exchanges, {evcc.BytesOnWire} bytes on the wire (request side), " +
                                   $"auth: {evcc.AuthorizationMode}, metering receipts sent: {evcc.MeteringReceiptsSent}, " +
@@ -334,9 +328,9 @@ namespace cloud.charging.open.protocols.ISO15118.EVCC
                                       "for the reason, so it stays in this vehicle.");
                 if (evcc.InstalledContractKey is not null)
                     Console.WriteLine($"  CertificateInstallation: a contract for {evcc.InstalledEmaid} was issued and its private " +
-                                      $"key unwrapped; signature {(evcc.InstalledContractSignatureOk ? "OK" : "FAIL/unverified")}.");
+                                      $"key unwrapped; signature {(evcc.InstalledContractSignatureOk ? "OK, so this session is paid with it" : "FAIL/unverified, so it is not used")}.");
                 else if (evcc.CertInstallRequest is not null)
-                    Console.WriteLine("  CertificateInstallation: not asked — the station does not offer the service.");
+                    Console.WriteLine("  CertificateInstallation: not asked — the station does not offer the service to a car paying by contract.");
                 if (evcc.Tariff is { } t2)
                     Console.WriteLine($"-2 Tariff: {t2.TuplesOffered} tuple(s), signature " +
                                       $"{(t2.SignaturePresent ? $"present, digests {(t2.DigestOk ? "OK" : "FAIL")}, " +

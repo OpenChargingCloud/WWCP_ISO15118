@@ -22,6 +22,7 @@ using cloud.charging.open.protocols.ISO15118_2;
 using cloud.charging.open.protocols.ISO15118_2.Generated;
 using cloud.charging.open.protocols.ISO15118.Framing;
 using cloud.charging.open.protocols.ISO15118.Metering;
+using cloud.charging.open.protocols.ISO15118.Sap;
 using cloud.charging.open.protocols.ISO15118.Security;
 using cloud.charging.open.protocols.ISO15118.Session;
 using cloud.charging.open.protocols.ISO15118.EXI.Dispatch;
@@ -75,7 +76,7 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
     /// out of order is answered with <c>ResponseCode.FAILED_SequenceError</c> in that request's own
     /// response, and the session then ends (<see cref="SequenceErrorAt"/>). It also enforces the SECC
     /// <i>sequence timeout</i>: if the EV goes quiet mid-session for too long, the session is torn down.
-    /// Payment: both <c>ExternalPayment</c> (EIM) and <c>Contract</c> (Plug &amp; Charge) are offered — a
+    /// Payment: both <c>ExternalPayment</c> (EIM) and, over TLS, <c>Contract</c> (Plug &amp; Charge) are offered — a
     /// Contract EV runs PaymentDetails (contract chain in, GenChallenge out), a <b>signed</b>
     /// AuthorizationReq (verified dual-grammar, see <see cref="Iso2PnCResult"/>), and gets
     /// <c>ReceiptRequired</c> in its charging-status responses, so each loop cycle carries a <b>signed</b>
@@ -100,6 +101,18 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
         private Phase _phase = Phase.SessionSetup;
         private byte[] _sessionId = new byte[8];
         private DateTimeOffset _lastSeen = clock.GetUtcNow();
+
+        /// <summary>
+        /// What this session runs over. Without TLS it is paid externally: the station offers nothing else,
+        /// issues no contract ([V2G2-632], [V2G2-634]), and does not take up a paused session that was paying by
+        /// contract, since going on without TLS is to end that one ([V2G2-640]).
+        /// </summary>
+        /// <remarks>
+        /// Where it is left at <see cref="TransportSecurity.Unknown"/>, <see cref="RunAsync"/> asks the stream.
+        /// That settles plain TCP and .NET's TLS. A caller that puts another stream in between has to say it,
+        /// or nothing is enforced; one that drives <see cref="Handle"/> directly has no stream to ask.
+        /// </remarks>
+        public TransportSecurity Transport { get; set; }
 
         // ── Plug & Charge session state (set by PaymentServiceSelection/PaymentDetails) ─
         /// <summary>When set, the EV's contract chain is validated against these roots at PaymentDetails
@@ -380,6 +393,9 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
         /// <summary>Reads/handles/replies over <paramref name="stream"/> until the session reaches <see cref="Phase.Done"/>.</summary>
         public async Task RunAsync(Stream stream, CancellationToken ct = default)
         {
+            if (Transport == TransportSecurity.Unknown)
+                Transport = Iso20Transport.Of(stream);
+
             // 4 KiB: a signed two-tuple SASchedule offer (tariffs + header signature) tops ~1 KiB.
             var buf = new byte[4096];
             while (!IsDone)
@@ -633,7 +649,10 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
         {
             // Resume ([V2G2-740]): a SessionSetupReq whose header carries a paused predecessor's session id
             // rejoins that session; any other id (normally all-zero) starts a fresh one.
-            if (ResumeSessionId is not null && _requestHeader!.SessionID.AsSpan().SequenceEqual(ResumeSessionId))
+            // A session that was paying by contract is not continued without TLS ([V2G2-640]); that car gets
+            // a new one, to be paid externally.
+            if (ResumeSessionId is not null && _requestHeader!.SessionID.AsSpan().SequenceEqual(ResumeSessionId)
+                && (ResumeTerms?.PaymentOption != PaymentOption.Contract || Iso2Transport.MayPayByContract(Transport)))
             {
                 _sessionId = ResumeSessionId;
                 _rejoined  = true;
@@ -654,12 +673,12 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
             return new SessionStopResType(ResponseCode.OK);
         }
 
-        /// <summary>Both options, and on a resume only the one the paused session had selected
-        /// ([V2G2-741]).</summary>
+        /// <summary>Both options; without TLS only external payment ([V2G2-632]), and on a resume only the
+        /// one the paused session had selected ([V2G2-741]).</summary>
         private PaymentOption[] OfferedPaymentOptions()
-            => _rejoined && ResumeTerms is { } terms
-                   ? [terms.PaymentOption]
-                   : [PaymentOption.Contract, PaymentOption.ExternalPayment];
+            => !Iso2Transport.MayPayByContract(Transport) ? [PaymentOption.ExternalPayment]
+             : _rejoined && ResumeTerms is { } terms      ? [terms.PaymentOption]
+             :                                              [PaymentOption.Contract, PaymentOption.ExternalPayment];
 
         private BodyBaseType Discovery(ResponseCode code = ResponseCode.OK) =>
             new ServiceDiscoveryResType(code,
@@ -712,7 +731,7 @@ namespace cloud.charging.open.protocols.ISO15118.StateMachines.Iso2
 
         /// <summary>
         /// The payment option and, with it, whether this car is going to provision a contract first. An option
-        /// that was not on offer is refused, which only a resumed session can run into: any other offers both.
+        /// that was not on offer is refused, which a car can run into on a resume and without TLS.
         /// </summary>
         private (BodyBaseType, Phase) PaymentSelection(PaymentServiceSelectionReqType request)
         {

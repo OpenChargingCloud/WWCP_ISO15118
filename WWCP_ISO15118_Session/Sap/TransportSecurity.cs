@@ -149,4 +149,27 @@ namespace cloud.charging.open.protocols.ISO15118.Sap
 
     }
 
+
+    /// <summary>
+    /// What a connection means for the payment of an ISO 15118-2 session.
+    /// </summary>
+    public static class Iso2Transport
+    {
+
+        /// <summary>
+        /// Whether a -2 session on a connection of this kind may be paid by contract. Without TLS both sides are
+        /// held to external payment, which leaves out the contract itself and the certificate service with it:
+        /// the station does not offer them ([V2G2-632], [V2G2-634]), and the car does not take them even where
+        /// they are offered ([V2G2-633], [V2G2-635]).
+        /// </summary>
+        /// <remarks><see cref="TransportSecurity.Unknown"/> answers <c>true</c>, for the reason
+        /// <see cref="Iso20Transport.MayCarryIso20"/> gives. Unlike there, nobody has to state the transport
+        /// for the rule to hold on plain TCP: <c>Evcc2</c> and <c>Secc2</c> recognise that themselves. No
+        /// recorded -2 run paid by contract without TLS, so there was nothing to stand it down for.</remarks>
+        public static Boolean MayPayByContract(TransportSecurity transport)
+
+            => transport is not TransportSecurity.None;
+
+    }
+
 }

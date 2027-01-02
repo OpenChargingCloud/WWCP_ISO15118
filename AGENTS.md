@@ -31,7 +31,8 @@ dotnet test -c Release WWCP_ISO15118.EXI.slnx
 ```
 
 The session layer does not: SLAC, T1S and the network interfaces reference Hermod as a sibling directory. It
-builds where this repository is checked out as `libs/WWCP_ISO15118/` of another one that has `libs/Hermod/` too:
+builds where this repository is checked out as `libs/WWCP_ISO15118/` of another one that has `libs/Hermod/` too,
+and beside it what Hermod needs: `libs/Styx/`, `libs/TOTP.NET/` and `libs/MetrologicalCBOR.NET/`:
 
 ```bash
 dotnet test -c Release WWCP_ISO15118_Session_Tests

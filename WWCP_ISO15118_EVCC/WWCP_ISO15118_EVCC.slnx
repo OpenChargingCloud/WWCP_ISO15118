@@ -26,5 +26,7 @@
   <Folder Name="/Supporting/">
     <Project Path="../../Hermod/Hermod/Hermod.csproj" />
     <Project Path="../../Styx/Styx/Styx.csproj" />
+    <Project Path="../../TOTP.NET/TOTP/TOTP.csproj" />
+    <Project Path="../../MetrologicalCBOR.NET/MetrologicalCBOR/MetrologicalCBOR.csproj" />
   </Folder>
 </Solution>
